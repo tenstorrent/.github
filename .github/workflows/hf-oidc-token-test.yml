@@ -16,9 +16,11 @@ name: Test hf-oidc-token action
 # A pull request run always skips them. The action gives a token only on a
 # protected branch, so the live jobs cannot run from a pull request branch.
 #
+# HF_OIDC_RESOURCE (the OSPO Hugging Face service account) is an organization
+# variable. Do not set it as a repository variable: that overrides it.
+#
 # Repository variables for the live jobs (set by OSPO, not in this file):
 #   HF_OIDC_TEST_ENABLED  'true' to run the live jobs
-#   HF_OIDC_RESOURCE      the OSPO Hugging Face service account (user name)
 #   HF_OIDC_TEST_MODEL    one gated model whose licence the account accepted,
 #                         for example meta-llama/Llama-3.2-1B
 #   HF_OIDC_TEST_FILE     a small file of that model (default config.json)
