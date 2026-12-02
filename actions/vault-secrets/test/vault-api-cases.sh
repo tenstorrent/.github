@@ -436,14 +436,22 @@ else
 fi
 
 # ── Network mode userspace (release 1.2) ────────────────────────────────────
-# Kernel mode (VAULT_PROXY not set): curl gets no proxy option, as in 1.1.
-run_login
+# Kernel mode (VAULT_PROXY not set, release 1.2): the Vault login gets
+# --noproxy '*' and no --proxy, so no proxy from the environment. The OIDC
+# request gets no proxy option and keeps the runner's HTTPS_PROXY.
+run_login HTTPS_PROXY=http://egress.invalid:3128
+oidc_argv="$(grep -F -- 'audience=' "$work/argv" || true)"
+login_argv="$(grep -F -- '/v1/auth/jwt-github/login' "$work/argv" || true)"
 if [ "$rc" -ne 0 ]; then
   bad "kernel: login.sh failed (exit $rc), expected exit 0"
-elif grep -q -E -- '--(no)?proxy' "$work/argv"; then
-  bad "kernel: curl got a proxy option"
+elif [[ "$login_argv" != *"--noproxy * "* ]] || [[ "$login_argv" == *"--proxy "* ]]; then
+  bad "kernel: the Vault login does not have --noproxy '*' alone"
+elif [[ "$oidc_argv" == *--proxy* || "$oidc_argv" == *--noproxy* ]]; then
+  bad "kernel: the OIDC request got a proxy option"
+elif grep -F -- 'audience=' "$work/env" | grep -v -q -F -- 'https_proxy=http://egress.invalid:3128'; then
+  bad "kernel: the OIDC request did not keep the runner's HTTPS_PROXY"
 else
-  echo "OK: kernel: no proxy option on any request"
+  echo "OK: kernel: Vault login with --noproxy '*', OIDC with the runner's proxy"
 fi
 
 # Userspace: the login goes through the loopback proxy, also with NO_PROXY=*.
@@ -811,14 +819,16 @@ else
 fi
 
 # ── read-token.sh in network-mode userspace (release 1.2) ──────────────────
-# Kernel mode (VAULT_PROXY not set): no proxy option, as in 1.1.
+# Kernel mode (VAULT_PROXY not set, release 1.2): every read has --noproxy '*'
+# and no --proxy, so no proxy from the environment.
 run_read FAKE_ENGINES='github=denied github-members=ok'
 if [ "$rc" -ne 0 ]; then
   bad "token read, kernel: read-token.sh failed (exit $rc), expected exit 0"
-elif grep -q -E -- '--(no)?proxy' "$work/argv"; then
-  bad "token read, kernel: curl got a proxy option"
+elif grep -q -F -- '--proxy ' "$work/argv" \
+  || [ "$(grep -c -F -- '--noproxy * ' "$work/argv")" -ne 2 ]; then
+  bad "token read, kernel: a token read does not have --noproxy '*' alone"
 else
-  echo "OK: token read, kernel: no proxy option on any request"
+  echo "OK: token read, kernel: both reads with --noproxy '*'"
 fi
 
 # Userspace: every token read goes through the loopback proxy, also with NO_PROXY=*.

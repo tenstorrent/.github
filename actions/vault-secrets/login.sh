@@ -20,8 +20,10 @@
 #
 # Proxy (release 1.2): when VAULT_PROXY is set (network-mode userspace), the
 # Vault login goes through that Tailscale loopback proxy, also when NO_PROXY
-# says otherwise. The OIDC request to GitHub keeps the runner's own proxy
-# environment (HTTPS_PROXY, NO_PROXY) in both modes.
+# says otherwise. In network-mode kernel, the Vault login uses no proxy, also
+# when the environment sets one (curl --noproxy '*'). The OIDC request to
+# GitHub keeps the runner's own proxy environment (HTTPS_PROXY, NO_PROXY) in
+# both modes.
 #
 # Reads:  VAULT_URL ROLE ROLE_SOURCE ROLE_INPUT PREFIX REPOSITORY
 #         VAULT_PROXY (empty in network-mode kernel)
@@ -64,7 +66,9 @@ case "$url" in
   *) fail "Vault URL '$url' is not an OSPO Vault URL. The action does not send the OIDC token to it." ;;
 esac
 # Vault requests go through the Tailscale proxy only, and only on loopback.
-vault_proxy=()
+# Kernel mode (release 1.2): Vault requests use no proxy at all, also when the
+# environment sets one (https_proxy, all_proxy and their upper-case forms).
+vault_proxy=(--noproxy '*')
 if [ -n "${VAULT_PROXY:-}" ]; then
   [[ "$VAULT_PROXY" =~ ^http://127\.0\.0\.1:([1-9][0-9]{0,4})$ ]] && [ "${BASH_REMATCH[1]}" -le 65535 ] \
     || fail "proxy URL '$VAULT_PROXY' is not a loopback Tailscale proxy. The action does not send the OIDC token through it."

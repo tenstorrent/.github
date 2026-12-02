@@ -41,7 +41,8 @@
 #
 # Proxy (release 1.2): when VAULT_PROXY is set (network-mode userspace), every
 # read goes through that Tailscale loopback proxy, also when NO_PROXY says
-# otherwise.
+# otherwise. In network-mode kernel, every read uses no proxy, also when the
+# environment sets one (curl --noproxy '*').
 #
 # Reads:  VAULT_URL VAULT_TOKEN TOKEN_SET TOKEN_INPUT ROLE REPOSITORY GITHUB_OUTPUT
 #         VAULT_PROXY (empty in network-mode kernel)
@@ -89,7 +90,9 @@ esac
   || fail "internal error: no valid token set name (output token-set of the prepare step is '$token_set')."
 [ -n "${VAULT_TOKEN:-}" ] || fail "internal error: no Vault token from the login step."
 # Vault requests go through the Tailscale proxy only, and only on loopback.
-vault_proxy=()
+# Kernel mode (release 1.2): Vault requests use no proxy at all, also when the
+# environment sets one (https_proxy, all_proxy and their upper-case forms).
+vault_proxy=(--noproxy '*')
 if [ -n "${VAULT_PROXY:-}" ]; then
   [[ "$VAULT_PROXY" =~ ^http://127\.0\.0\.1:([1-9][0-9]{0,4})$ ]] && [ "${BASH_REMATCH[1]}" -le 65535 ] \
     || fail "proxy URL '$VAULT_PROXY' is not a loopback Tailscale proxy. The action does not send the Vault token through it."

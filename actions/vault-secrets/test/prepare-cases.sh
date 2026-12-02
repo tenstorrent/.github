@@ -582,8 +582,25 @@ for port in 0 65536 99999 -1 12.5 01055 ' 1055' '1055;echo bad' x; do
     IN_NETWORK_MODE=userspace RUNNER_OS=Linux IN_PROXY_PORT="$port"
 done
 
-# Fails unless the kernel outputs are the same as in release 1.1: no
-# tailscaled arguments, no proxy, no environment change for vault-action.
+# True when output proxy-env is the kernel env of release 1.2 (Vault requests
+# never use a proxy from the environment): NO_PROXY=* and no_proxy=*, and,
+# except on Windows, the preload in direct mode after the NODE_OPTIONS of the job.
+kernel_env_ok() {
+  local env
+  env="$(sed -n 's/^proxy-env=//p' "$work/out")"
+  if [ "${RUNNER_OS_CASE:-}" = Windows ]; then
+    [ "$env" = '{"NO_PROXY":"*","no_proxy":"*"}' ]
+  else
+    printf '%s' "$env" | jq -e '
+      (keys == ["NODE_OPTIONS", "NO_PROXY", "VAULT_SECRETS_PROXY_URL", "no_proxy"]) and
+      .NO_PROXY == "*" and .no_proxy == "*" and .VAULT_SECRETS_PROXY_URL == "direct" and
+      (.NODE_OPTIONS | startswith("--require=\"")) and
+      (.NODE_OPTIONS | endswith("/proxy-agent.cjs\""))' >/dev/null
+  fi
+}
+
+# Fails unless the kernel outputs are as expected: no tailscaled arguments, no
+# proxy URL, and the kernel env for vault-action (kernel_env_ok).
 kernel_is_plain() {
   local title="$1"
   shift
@@ -592,7 +609,7 @@ kernel_is_plain() {
     echo "::error::$title: prepare.sh failed (exit $rc), expected exit 0"
     cat "$work/log"
     status=1
-  elif ! grep -q -x 'proxy-env={}' "$work/out" || ! grep -q -x 'proxy-url=' "$work/out" \
+  elif ! kernel_env_ok || ! grep -q -x 'proxy-url=' "$work/out" \
     || ! grep -q -x 'tailscaled-args=' "$work/out"; then
     echo "::error::$title: kernel mode has proxy or tailscaled outputs"
     status=1
@@ -607,6 +624,7 @@ kernel_is_plain() {
 kernel_is_plain 'network-mode not set'
 kernel_is_plain 'network-mode kernel' IN_NETWORK_MODE=kernel
 kernel_is_plain 'kernel on macOS' IN_NETWORK_MODE=kernel RUNNER_OS=macOS
+RUNNER_OS_CASE=Windows kernel_is_plain 'kernel on Windows: NO_PROXY only' IN_NETWORK_MODE=kernel RUNNER_OS=Windows
 # proxy-port not set: action.yml gives the default 1055; empty when not set.
 kernel_is_plain 'kernel with the default proxy-port' IN_NETWORK_MODE=kernel IN_PROXY_PORT=1055
 kernel_is_plain 'kernel with an empty proxy-port' IN_NETWORK_MODE=kernel IN_PROXY_PORT=
@@ -622,7 +640,7 @@ kernel_warns() {
     echo "::error::$title: prepare.sh failed (exit $rc), expected exit 0 with a warning"
     cat "$work/log"
     status=1
-  elif ! grep -q -x 'proxy-env={}' "$work/out" || ! grep -q -x 'proxy-url=' "$work/out" \
+  elif ! kernel_env_ok || ! grep -q -x 'proxy-url=' "$work/out" \
     || ! grep -q -x 'tailscaled-args=' "$work/out"; then
     echo "::error::$title: kernel mode has proxy or tailscaled outputs"
     status=1
