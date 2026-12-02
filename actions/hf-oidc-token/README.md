@@ -29,17 +29,19 @@ workflow to the Hugging Face service account, and accept the licence of each
 gated model on that account. Without the identity, the exchange fails.
 The action cannot do this setup: the setup is on the Hugging Face side.
 
-Put this in the ticket:
+Open one OSPO Jira ticket. Put this in the ticket:
 
 - the repository, for example `tenstorrent/tt-metal`;
 - the workflow file name, for example `nightly-models.yml` (the file with
   `on:`, not a reusable workflow that it calls);
-- the branch, normally `main` (it must have branch protection);
 - the gated models that the job reads, for example
   `meta-llama/Llama-3.1-8B-Instruct`.
 
-OSPO replies when the setup is ready. The repository then has the variable
-`HF_OIDC_RESOURCE` (the service account name).
+OSPO replies when the setup is ready. You do not set a variable. The
+organization variable `HF_OIDC_RESOURCE` (the service account name) is
+visible to all repositories of the `tenstorrent` organization. Do not create a
+repository variable or an environment variable with this name: it overrides
+the organization variable.
 
 If you do not know the values yet, add the action with `models` and run the
 workflow once. When the identity is missing, the action prints the exact
@@ -49,8 +51,10 @@ values in the log and in the job summary. Copy them into the ticket.
 
 ```yaml
 on:
-  # Do not add pull_request, pull_request_target or workflow_run: this file
-  # has a Hugging Face CI/CD identity.
+  # Do not add pull_request_target or workflow_run triggers: this file has a
+  # Hugging Face CI/CD identity. A pull_request run gets no token. Add
+  # pull_request only with if-no-token: warn, and skip the gated part on that
+  # run.
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
@@ -107,9 +111,11 @@ safe. Never pin a branch name such as `@main`.
 5. **Ignore stored tokens on the runner.** In the step that uses the token,
    set `HF_TOKEN_PATH` to a file that does not exist. Then the Hugging Face
    library cannot use an old token file on a self-hosted runner.
-6. **Events:** only `schedule` and `workflow_dispatch`, on the branch in the
-   identity. The action refuses other runs, also `push`. Never add
-   `pull_request_target` or `workflow_run` to the file.
+6. **Events:** the action gives a token only for `schedule` and
+   `workflow_dispatch`, on the branch in the identity. A `pull_request` run
+   gets no token: add `pull_request` only with `if-no-token: warn`. Other
+   events, also `push`, give no token. Never add `pull_request_target` or
+   `workflow_run` to the file: they always fail.
 7. **Protected branch:** the branch must have branch protection or a ruleset
    (GitHub then sets `GITHUB_REF_PROTECTED` to `true`). On an unprotected
    branch the action gives no token: anyone who can push to that branch could
@@ -168,8 +174,8 @@ must not get a token. A `push` run stops like any other event that is not
 allowed: an error with `fail`, a warning with `warn`.
 
 There is no built-in default for `resource`. The account name is not secret,
-but the variable `HF_OIDC_RESOURCE` also shows that OSPO set up the
-repository. An empty value gives a clear message: open an OSPO ticket.
+but the action does not contain it. The organization variable
+`HF_OIDC_RESOURCE` holds it. An empty value gives a clear message.
 
 ## Outputs
 
@@ -191,7 +197,7 @@ Checks before the exchange (step `prepare`):
 
 | Message starts with | Cause | What to do |
 | --- | --- | --- |
-| `input resource is empty.` | The repository has no variable `HF_OIDC_RESOURCE`, or the workflow does not pass it. | Pass `resource: ${{ vars.HF_OIDC_RESOURCE }}`. If the variable does not exist, **open an OSPO ticket** (see [Before you start](#before-you-start-open-an-ospo-ticket)). |
+| `input resource is empty.` | The workflow does not pass `HF_OIDC_RESOURCE`, or the variable is empty: for example, a repository or environment variable with this name and an empty value overrides the organization variable. | Pass `resource: ${{ vars.HF_OIDC_RESOURCE }}`. Do not create a repository or environment variable with this name. If the value is still empty, **open an OSPO ticket** (see [Before you start](#before-you-start-open-an-ospo-ticket)). |
 | `the action gives a token only for the events schedule and workflow_dispatch.` | The run came from another event, for example `pull_request` or `push`. | Run it from a schedule or by "Run workflow". |
 | `the action gives a token only on branch <branch> (input branch).` | The run is on another branch or a tag. | Run it on the branch of the identity. |
 | `branch <branch> has no branch protection or ruleset (GITHUB_REF_PROTECTED is '<value>').` | No branch protection and no ruleset applies to the branch. An empty value counts as not protected. | Run the workflow on a protected branch (normally `main`), or ask the repository admins to protect the branch. The identity must name a protected branch. |
@@ -284,8 +290,14 @@ For each ticket:
    Provider GitHub Actions; `repository` `<org>/<repo>`; `branch` `main`;
    `workflow` `<file>.yml`; Allow Inference Providers calls **off**.
    Set all three claims.
-3. Set the repository variable:
-   `gh variable set HF_OIDC_RESOURCE -R <org>/<repo> --body <service-account>`.
+3. Do not set a repository variable. The organization variable
+   `HF_OIDC_RESOURCE` (organization `tenstorrent`, visible to all
+   repositories) holds the service account name. No repository or
+   environment variable with this name may exist: it overrides the
+   organization variable.
+
+To change the service account: first create all identities and accept all
+licences on the new account. Then change the one organization variable.
 
 ## Design: why each workflow still needs a ticket
 
