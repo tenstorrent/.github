@@ -279,6 +279,31 @@ OSPO to set up the grant for a reusable workflow.
 A login through a reusable workflow with `role-from: workflow-file` is not
 proven live yet.
 
+## Proxy settings of the runner (release 1.2)
+
+Requests to Vault never use a proxy from the environment of the runner
+(`https_proxy`, `HTTPS_PROXY`, `all_proxy`, `ALL_PROXY`), in both network
+modes. In `kernel` mode they go directly to Vault: curl gets `--noproxy '*'`,
+and the read step (`hashicorp/vault-action`) gets `NO_PROXY=*` and, except on
+Windows, the Node preload `proxy-agent.cjs` without a proxy. This also applies
+when the runner sets `NODE_USE_ENV_PROXY`. In `userspace` mode they go through the
+Tailscale proxy on 127.0.0.1 only. The request for the GitHub OIDC token, the
+Tailscale download and Tailscale itself use the proxy settings of the runner.
+
+Release 1.1.0 sends the Vault requests to the proxy of the runner when
+`no_proxy` does not list the Vault host. A proxy that refuses Vault then makes
+"Wait for Vault" fail with `curl: (22) ... 403`. curl reads lower-case
+`no_proxy` before `NO_PROXY`. Workaround for 1.1.0: set the Vault host in
+lower-case `no_proxy` on the step with the action:
+
+```yaml
+        env:
+          no_proxy: vault-ospo.eng-svc.aws.tenstorrent.com
+```
+
+This value replaces the `no_proxy` of the runner for that step. If the runner
+needs other entries in it, add them to the value, separated by commas.
+
 ## Linux runner pods without TUN (release 1.2)
 
 `network-mode` and `proxy-port` come with release 1.2. Release 1.1 does not
@@ -343,7 +368,9 @@ The `userspace-proxy` test jobs run the action on Ubuntu and in an Ubuntu
 container against a fake Vault, a fake OIDC endpoint and fake proxies on
 127.0.0.1, with fake values only. They test the Vault route through the proxy,
 the OIDC route (direct and through an outbound proxy), a refused login, empty
-outputs on failure and the time limit. They do not start Tailscale and do not
+outputs on failure and the time limit. The `kernel-proxy` test job does the
+same in `kernel` mode with an outbound proxy that refuses Vault, and checks
+that no Vault request goes to that proxy. These jobs do not start Tailscale and do not
 log in to OSPO Vault. The `userspace-live` and `fails-vault-denied-userspace`
 jobs do that on a GitHub-hosted runner with the test role, after an approval
 of the `vault-action-test` environment. Also test on the target runner.
@@ -394,7 +421,11 @@ registers a mask for each GitHub token at once after its read, before the next
 read and before any output. For a token with `"` or `\` it also registers a
 mask for the JSON form of the token. So the JSON text of `tokens` shows `***`
 for each token in the log. A token with a control character (for example a
-line break, also at the end) is refused before any mask, and never printed. The runner masks a value
+line break, also at the end) is refused before any mask, and never printed.
+Since release 1.2, `login.sh` also checks the form of the OIDC token (three
+base64url parts) and of the Vault token (letters, digits, `.`, `_`, `-`)
+before their masks. A token in another form is refused, and never printed.
+The runner masks a value
 everywhere in the job log, also when it comes through a composite output, a
 JSON string or `fromJSON`. Do not print values anyway.
 

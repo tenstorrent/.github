@@ -582,8 +582,25 @@ for port in 0 65536 99999 -1 12.5 01055 ' 1055' '1055;echo bad' x; do
     IN_NETWORK_MODE=userspace RUNNER_OS=Linux IN_PROXY_PORT="$port"
 done
 
-# Fails unless the kernel outputs are the same as in release 1.1: no
-# tailscaled arguments, no proxy, no environment change for vault-action.
+# True when output proxy-env is the kernel env of release 1.2 (Vault requests
+# never use a proxy from the environment): NO_PROXY=* and no_proxy=*, and,
+# except on Windows, the preload in direct mode after the NODE_OPTIONS of the job.
+kernel_env_ok() {
+  local env
+  env="$(sed -n 's/^proxy-env=//p' "$work/out")"
+  if [ "${RUNNER_OS_CASE:-}" = Windows ]; then
+    [ "$env" = '{"NO_PROXY":"*","no_proxy":"*"}' ]
+  else
+    printf '%s' "$env" | jq -e '
+      (keys == ["NODE_OPTIONS", "NO_PROXY", "VAULT_SECRETS_PROXY_URL", "no_proxy"]) and
+      .NO_PROXY == "*" and .no_proxy == "*" and .VAULT_SECRETS_PROXY_URL == "direct" and
+      (.NODE_OPTIONS | startswith("--require=\"")) and
+      (.NODE_OPTIONS | endswith("/proxy-agent.cjs\""))' >/dev/null
+  fi
+}
+
+# Fails unless the kernel outputs are as expected: no tailscaled arguments, no
+# proxy URL, and the kernel env for vault-action (kernel_env_ok).
 kernel_is_plain() {
   local title="$1"
   shift
@@ -592,7 +609,7 @@ kernel_is_plain() {
     echo "::error::$title: prepare.sh failed (exit $rc), expected exit 0"
     cat "$work/log"
     status=1
-  elif ! grep -q -x 'proxy-env={}' "$work/out" || ! grep -q -x 'proxy-url=' "$work/out" \
+  elif ! kernel_env_ok || ! grep -q -x 'proxy-url=' "$work/out" \
     || ! grep -q -x 'tailscaled-args=' "$work/out"; then
     echo "::error::$title: kernel mode has proxy or tailscaled outputs"
     status=1
@@ -607,6 +624,7 @@ kernel_is_plain() {
 kernel_is_plain 'network-mode not set'
 kernel_is_plain 'network-mode kernel' IN_NETWORK_MODE=kernel
 kernel_is_plain 'kernel on macOS' IN_NETWORK_MODE=kernel RUNNER_OS=macOS
+RUNNER_OS_CASE=Windows kernel_is_plain 'kernel on Windows: NO_PROXY only' IN_NETWORK_MODE=kernel RUNNER_OS=Windows
 # proxy-port not set: action.yml gives the default 1055; empty when not set.
 kernel_is_plain 'kernel with the default proxy-port' IN_NETWORK_MODE=kernel IN_PROXY_PORT=1055
 kernel_is_plain 'kernel with an empty proxy-port' IN_NETWORK_MODE=kernel IN_PROXY_PORT=
@@ -622,7 +640,7 @@ kernel_warns() {
     echo "::error::$title: prepare.sh failed (exit $rc), expected exit 0 with a warning"
     cat "$work/log"
     status=1
-  elif ! grep -q -x 'proxy-env={}' "$work/out" || ! grep -q -x 'proxy-url=' "$work/out" \
+  elif ! kernel_env_ok || ! grep -q -x 'proxy-url=' "$work/out" \
     || ! grep -q -x 'tailscaled-args=' "$work/out"; then
     echo "::error::$title: kernel mode has proxy or tailscaled outputs"
     status=1
@@ -740,6 +758,45 @@ if [ "$rc" -ne 0 ] || ! grep -q -x 'join=false' "$work/out" \
   status=1
 else
   echo "OK: kernel, auto, on the tailnet: join=false, no proxy check"
+fi
+
+# ── Workflow command output (release 1.2) ───────────────────────────────────
+# fail() escapes '%', CR and LF in every message: a value in a message cannot
+# start a workflow command of its own. RUNNER_OS goes into a message as is.
+run_env IN_NETWORK_MODE=userspace RUNNER_OS="Win"$'\n'"::warning::pwnedP%0Ax"$'\r'"y"
+if [ "$rc" -eq 0 ] || [ "$(wc -l <"$work/log" | tr -d ' ')" -ne 1 ] \
+  || ! grep -q -x -F -- '::error title=vault-secrets::input network-mode userspace needs a Linux runner (this runner: Win%0A::warning::pwnedP%250Ax%0Dy).' "$work/log"; then
+  echo "::error::fail() with LF, CR and % in a value: not one escaped error line"
+  sed 's/^::/: :/' "$work/log"
+  status=1
+else
+  echo "OK: fail() escapes LF, CR and % in a value"
+fi
+# A message with show(): the same text as in release 1.1 ('%', CR and LF
+# escaped one time, other control characters as blanks).
+run_env IN_ROLE_FROM=workflow-file IN_ROLE= \
+  GITHUB_WORKFLOW_REF="tenstorrent/.github/.github/workflows/a.yml@x"$'\n'"::warning::pwnedQ"$'\033'"%"$'\r'
+if [ "$rc" -eq 0 ] || [ "$(wc -l <"$work/log" | tr -d ' ')" -ne 1 ] \
+  || ! grep -q -F -- "GITHUB_WORKFLOW_REF 'tenstorrent/.github/.github/workflows/a.yml@x%0A::warning::pwnedQ %25%0D' is not in the form" "$work/log"; then
+  echo "::error::show() in fail(): not escaped one time"
+  sed 's/^::/: :/' "$work/log"
+  status=1
+else
+  echo "OK: show() in fail(): escaped one time"
+fi
+# The delimiter of output spec must not be in the value. A fake od gives a
+# known delimiter, and secrets holds it: prepare.sh refuses, and writes no output.
+mkdir -p "$work/fake-od"
+printf '#!/usr/bin/env bash\necho " 00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff"\n' >"$work/fake-od/od"
+chmod +x "$work/fake-od/od"
+run_env PATH="$work/fake-od:$PATH" \
+  IN_SECRETS="kv/data/x value | A ;${nl}vault_secrets_00112233445566778899aabbccddeeff${nl}kv/data/y value | B"
+if [ "$rc" -eq 0 ] || ! grep -q -F -- 'internal error: output delimiter collision.' "$work/log" \
+  || [ -s "$work/out" ]; then
+  echo "::error::delimiter in secrets: prepare.sh did not refuse it, or wrote an output"
+  status=1
+else
+  echo "OK: delimiter in secrets: refused, no output"
 fi
 
 exit "$status"

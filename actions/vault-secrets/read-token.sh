@@ -41,7 +41,8 @@
 #
 # Proxy (release 1.2): when VAULT_PROXY is set (network-mode userspace), every
 # read goes through that Tailscale loopback proxy, also when NO_PROXY says
-# otherwise.
+# otherwise. In network-mode kernel, every read uses no proxy, also when the
+# environment sets one (curl --noproxy '*').
 #
 # Reads:  VAULT_URL VAULT_TOKEN TOKEN_SET TOKEN_INPUT ROLE REPOSITORY GITHUB_OUTPUT
 #         VAULT_PROXY (empty in network-mode kernel)
@@ -89,7 +90,9 @@ esac
   || fail "internal error: no valid token set name (output token-set of the prepare step is '$token_set')."
 [ -n "${VAULT_TOKEN:-}" ] || fail "internal error: no Vault token from the login step."
 # Vault requests go through the Tailscale proxy only, and only on loopback.
-vault_proxy=()
+# Kernel mode (release 1.2): Vault requests use no proxy at all, also when the
+# environment sets one (https_proxy, all_proxy and their upper-case forms).
+vault_proxy=(--noproxy '*')
 if [ -n "${VAULT_PROXY:-}" ]; then
   [[ "$VAULT_PROXY" =~ ^http://127\.0\.0\.1:([1-9][0-9]{0,4})$ ]] && [ "${BASH_REMATCH[1]}" -le 65535 ] \
     || fail "proxy URL '$VAULT_PROXY' is not a loopback Tailscale proxy. The action does not send the Vault token through it."
@@ -142,12 +145,44 @@ not_sent_cause() {
   return 0
 }
 
+# Reads the value at jq path $2 of the answer body $1, and prints one word, in
+# one jq call that parses the whole body as a stream of JSON documents:
+#   ok <value>  exactly one document, and the value is a string that matches
+#               the regex $3 (use \A and \z: jq '$' also matches before a
+#               line break)
+#   none        exactly one document, and no value (null, false or "")
+#   bad         exactly one document, and a string that does not match $3
+#   type        exactly one document, and a value that is not a string
+#   invalid     no document, more than one, a parse error, or a path error
+# The value comes from the same parse that checked it. Command substitution
+# drops a line break at the end of the output, but $3 refuses any line break.
+json_string() {
+  local out
+  # shellcheck disable=SC2016 # $re and $v are jq variables.
+  out="$(printf '%s' "$1" | jq -n -r --arg re "$3" '[inputs]
+    | if length != 1 then "invalid" else
+        (.[0] | '"$2"') as $v
+        | if ($v // "") == "" then "none"
+          elif ($v | type) != "string" then "type"
+          elif ($v | test($re)) then "ok " + $v
+          else "bad" end
+      end' 2>/dev/null)" || out=""
+  printf '%s' "${out:-invalid}"
+}
+
+# The first Vault error text of the body $1, or nothing. The same stream
+# parse: no text when the body is not exactly one JSON document.
+vault_error_text() {
+  printf '%s' "$1" | jq -n -r '[inputs]
+    | if length == 1 then (.[0].errors // [])[0] // empty | tostring else empty end' 2>/dev/null || true
+}
+
 # The first Vault error text of the body, on one line, without '::'.
 vault_said() {
   local err
-  err="$(printf '%s' "$body" | jq -r '(.errors // [])[0] // empty | tostring' 2>/dev/null || true)"
-  err="${err//$'\r'/ }"
-  err="${err//$'\n'/ }"
+  err="$(vault_error_text "$body")"
+  # Every control character (also CR, LF and ESC) becomes a blank.
+  err="${err//[[:cntrl:]]/ }"
   err="${err//::/}"
   printf 'Vault said: %s.' "${err:0:300}"
 }
@@ -186,14 +221,23 @@ for engine in "${ENGINES[@]}"; do
     # Check the value before any byte of it goes into a workflow command. A
     # value with a line break could start a new workflow command, and a value
     # that cannot be masked must not be printed: refuse it, without the value.
-    # A GitHub token has no control character. jq checks the JSON string, so
-    # no byte is lost (command substitution drops a line break at the end).
-    if printf '%s' "$body" | jq -e '.data.token? | strings | test("[[:cntrl:]]")' >/dev/null 2>&1; then
-      body=""
-      fail "Vault gave a token with a control character (for example a line break) for GitHub token set $token_set$from. The action does not use it. Report this to OSPO."
-    fi
-    github_token="$(printf '%s' "$body" | jq -r '.data.token // empty' 2>/dev/null || true)"
+    # A GitHub token is a string without a control character. jq checks the
+    # JSON string, so no byte is lost, and the value comes from the same parse
+    # (json_string). An answer that is not exactly one JSON document, or a
+    # token that is not a string, is refused too.
+    field="$(json_string "$body" .data.token '\A[^[:cntrl:]]+\z')"
     body=""
+    case "$field" in
+      "ok "*) github_token="${field#ok }" ;;
+      none) ;;
+      bad)
+        fail "Vault gave a token with a control character (for example a line break) for GitHub token set $token_set$from. The action does not use it. Report this to OSPO."
+        ;;
+      *)
+        fail "Vault gave an answer for GitHub token set $token_set$from that the action does not expect (not one JSON document, or a token that is not a string). The action does not use it. Report this to OSPO."
+        ;;
+    esac
+    field=""
     if [[ "$github_token" == *[[:cntrl:]]* ]]; then
       github_token=""
       fail "Vault gave a token with a control character (for example a line break) for GitHub token set $token_set$from. The action does not use it. Report this to OSPO."

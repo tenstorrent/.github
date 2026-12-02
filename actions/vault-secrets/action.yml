@@ -234,7 +234,9 @@ runs:
       id: vault
       if: steps.prepare.outputs.spec != ''
       uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc # v4.0.0
-      # Empty in kernel mode: the runner's environment is not changed.
+      # In kernel mode (release 1.2): NO_PROXY and no_proxy '*', and (not on
+      # Windows) the preload proxy-agent.cjs in direct mode, so that the Vault
+      # requests of this step never use a proxy from the environment.
       # In userspace mode: a Node preload (proxy-agent.cjs) sends the Vault
       # requests of this step through the Tailscale loopback proxy.
       env: ${{ fromJSON(steps.prepare.outputs.proxy-env) }}

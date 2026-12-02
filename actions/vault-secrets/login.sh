@@ -4,7 +4,10 @@
 # can show Vault's error text and the facts of the run when Vault refuses.
 #
 # Secrets: the OIDC JWT and the Vault token. Each gets '::add-mask::' at once,
-# before anything else can print it. Neither is ever echoed, in argv, or in a
+# before anything else can print it. Release 1.2: before the mask, jq checks
+# the form of each (json_string, JWT_FORM, VAULT_TOKEN_FORM). A value in
+# another form, or an answer that is not one JSON document, is refused, and
+# the value is never printed. Neither is ever echoed, in argv, or in a
 # file. The one exception: the Vault token goes to the step output vault-token,
 # which the token step (read-token.sh) and the read step (hashicorp/vault-action,
 # method token) read. The action
@@ -20,8 +23,10 @@
 #
 # Proxy (release 1.2): when VAULT_PROXY is set (network-mode userspace), the
 # Vault login goes through that Tailscale loopback proxy, also when NO_PROXY
-# says otherwise. The OIDC request to GitHub keeps the runner's own proxy
-# environment (HTTPS_PROXY, NO_PROXY) in both modes.
+# says otherwise. In network-mode kernel, the Vault login uses no proxy, also
+# when the environment sets one (curl --noproxy '*'). The OIDC request to
+# GitHub keeps the runner's own proxy environment (HTTPS_PROXY, NO_PROXY) in
+# both modes.
 #
 # Reads:  VAULT_URL ROLE ROLE_SOURCE ROLE_INPUT PREFIX REPOSITORY
 #         VAULT_PROXY (empty in network-mode kernel)
@@ -40,6 +45,11 @@ RETRY_DELAY=2
 # the times of the name lookup and of the start of the transfer. curl writes
 # this line also when it fails.
 WRITE_OUT='\n%{http_code} %{http_connect} %{time_namelookup} %{time_pretransfer}'
+# The forms of the OIDC token (three base64url words) and of the Vault token
+# (hvs./hvb./s./b. with base62 or base64url, Vault token_store.go, and a
+# '.<namespace>' suffix). See json_string.
+JWT_FORM='\A[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\z'
+VAULT_TOKEN_FORM='\A[A-Za-z0-9._-]+\z'
 
 # Prints one error annotation and exits. Escapes the characters that end or
 # change a workflow command.
@@ -64,7 +74,9 @@ case "$url" in
   *) fail "Vault URL '$url' is not an OSPO Vault URL. The action does not send the OIDC token to it." ;;
 esac
 # Vault requests go through the Tailscale proxy only, and only on loopback.
-vault_proxy=()
+# Kernel mode (release 1.2): Vault requests use no proxy at all, also when the
+# environment sets one (https_proxy, all_proxy and their upper-case forms).
+vault_proxy=(--noproxy '*')
 if [ -n "${VAULT_PROXY:-}" ]; then
   [[ "$VAULT_PROXY" =~ ^http://127\.0\.0\.1:([1-9][0-9]{0,4})$ ]] && [ "${BASH_REMATCH[1]}" -le 65535 ] \
     || fail "proxy URL '$VAULT_PROXY' is not a loopback Tailscale proxy. The action does not send the OIDC token through it."
@@ -73,6 +85,38 @@ fi
 [ -n "$role" ] || fail "no Vault role to log in with (output role of the prepare step is empty)."
 [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] \
   || fail "job needs permissions: id-token: write (not available on fork pull requests)"
+
+# Reads the value at jq path $2 of the answer body $1, and prints one word, in
+# one jq call that parses the whole body as a stream of JSON documents:
+#   ok <value>  exactly one document, and the value is a string that matches
+#               the regex $3 (use \A and \z: jq '$' also matches before a
+#               line break)
+#   none        exactly one document, and no value (null, false or "")
+#   bad         exactly one document, and a string that does not match $3
+#   type        exactly one document, and a value that is not a string
+#   invalid     no document, more than one, a parse error, or a path error
+# The value comes from the same parse that checked it. Command substitution
+# drops a line break at the end of the output, but $3 refuses any line break.
+json_string() {
+  local out
+  # shellcheck disable=SC2016 # $re and $v are jq variables.
+  out="$(printf '%s' "$1" | jq -n -r --arg re "$3" '[inputs]
+    | if length != 1 then "invalid" else
+        (.[0] | '"$2"') as $v
+        | if ($v // "") == "" then "none"
+          elif ($v | type) != "string" then "type"
+          elif ($v | test($re)) then "ok " + $v
+          else "bad" end
+      end' 2>/dev/null)" || out=""
+  printf '%s' "${out:-invalid}"
+}
+
+# The first Vault error text of the body $1, or nothing. The same stream
+# parse: no text when the body is not exactly one JSON document.
+vault_error_text() {
+  printf '%s' "$1" | jq -n -r '[inputs]
+    | if length == 1 then (.[0].errors // [])[0] // empty | tostring else empty end' 2>/dev/null || true
+}
 
 # Splits "<body>\n<http code>" (curl -w '\n%{http_code}') into body and code.
 split_response() {
@@ -144,7 +188,25 @@ code="" body=""
 [ "$rc" -ne 0 ] || split_response "$response"
 jwt=""
 if [ "$rc" -eq 0 ] && [ "$code" = 200 ]; then
-  jwt="$(printf '%s' "$body" | jq -r '.value // empty' 2>/dev/null || true)"
+  # Check the value before any byte of it goes into a workflow command. A
+  # GitHub OIDC token is three base64url words with '.' between them. Any
+  # other value (a line break, '%', a JSON value that is not a string), and an
+  # answer that is not exactly one JSON document, is refused before its mask,
+  # without printing it. Check and value come from one parse (json_string).
+  field="$(json_string "$body" .value "$JWT_FORM")"
+  response="" body=""
+  case "$field" in
+    "ok "*) jwt="${field#ok }" ;;
+    none) ;;
+    invalid)
+      fail "GitHub gave an answer to the OIDC token request that is not one JSON document. The action does not use it. Run the job again. If this occurs again, report it to OSPO."
+      ;;
+    *)
+      field=""
+      fail "GitHub gave an OIDC token in a form that the action does not expect. The action does not use it. Run the job again. If this occurs again, report it to OSPO."
+      ;;
+  esac
+  field=""
 fi
 response="" body=""
 if [ -n "$jwt" ]; then
@@ -206,7 +268,21 @@ done
 jwt=""
 vault_token=""
 if [ "$rc" -eq 0 ] && [ "$code" = 200 ]; then
-  vault_token="$(printf '%s' "$body" | jq -r '.auth.client_token // empty' 2>/dev/null || true)"
+  # The same check as for the OIDC token above, before the mask.
+  field="$(json_string "$body" .auth.client_token "$VAULT_TOKEN_FORM")"
+  body=""
+  case "$field" in
+    "ok "*) vault_token="${field#ok }" ;;
+    none) ;;
+    invalid)
+      fail "Vault gave an answer to the login that is not one JSON document (HTTP 200). The action does not use it. Report this to OSPO."
+      ;;
+    *)
+      field=""
+      fail "Vault gave a token in a form that the action does not expect. The action does not use it. Report this to OSPO."
+      ;;
+  esac
+  field=""
   if [ -n "$vault_token" ]; then
     printf '::add-mask::%s\n' "$vault_token"
   fi
@@ -226,9 +302,9 @@ fi
 
 if [ -z "$vault_token" ]; then
   # Refused. Only the first Vault error text is printed, never the body.
-  err="$(printf '%s' "$body" | jq -r '(.errors // [])[0] // empty | tostring' 2>/dev/null || true)"
-  err="${err//$'\r'/ }"
-  err="${err//$'\n'/ }"
+  err="$(vault_error_text "$body")"
+  # Every control character (also CR, LF and ESC) becomes a blank.
+  err="${err//[[:cntrl:]]/ }"
   err="${err//::/}"
   err="${err:0:300}"
   said="Vault said: ${err:-(no error text)}."

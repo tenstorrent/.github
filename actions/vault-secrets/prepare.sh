@@ -13,8 +13,14 @@ set -euo pipefail
 DEFAULT_URL='https://vault-ospo.eng-svc.aws.tenstorrent.com'
 TOKEN_OUTPUT='VAULT_SECRETS_GITHUB_TOKEN'
 
+# Prints one error annotation and exits. Escapes the characters that end or
+# change a workflow command, as fail() in login.sh does.
 fail() {
-  printf '::error title=vault-secrets::%s\n' "$1"
+  local msg="$1"
+  msg="${msg//'%'/%25}"
+  msg="${msg//$'\r'/%0D}"
+  msg="${msg//$'\n'/%0A}"
+  printf '::error title=vault-secrets::%s\n' "$msg"
   exit 1
 }
 
@@ -50,15 +56,12 @@ role_in="${IN_ROLE:-}"
 role_in="${role_in#"${role_in%%[![:space:]]*}"}"
 role_in="${role_in%"${role_in##*[![:space:]]}"}"
 role_lower="$(lower "$role_in")"
-# Display copy of a value for a workflow command (::error): escapes '%', CR
-# and LF as GitHub documents for command data, and changes other control
-# characters to blanks. Only for messages; checks use the raw value.
+# Display copy of a value for a message of fail(): changes the control
+# characters other than CR and LF to blanks. fail() escapes '%', CR and LF.
+# Only for messages; checks use the raw value.
+CNTRL_NOT_CR_LF=$'\001\002\003\004\005\006\a\b\t\v\f\016\017\020\021\022\023\024\025\026\027\030\031\032\033\034\035\036\037\177'
 show() {
-  local v="$1"
-  v="${v//'%'/%25}"
-  v="${v//$'\r'/%0D}"
-  v="${v//$'\n'/%0A}"
-  printf '%s' "${v//[[:cntrl:]]/ }"
+  printf '%s' "${1//[$CNTRL_NOT_CR_LF]/ }"
 }
 # role-from (release 1.2). input: the role comes from input role, as in 1.1.
 # workflow-file: the role is <prefix>--<stem>, with the stem of the workflow
@@ -293,17 +296,33 @@ fi
 # NET_ADMIN, and Vault traffic goes through its loopback HTTP proxy. The
 # action starts no SOCKS5 proxy: no client of the action uses one.
 # The GitHub OIDC request keeps the runner's own proxy environment.
+# Vault requests never use a proxy from the environment (release 1.2). Every
+# request of the read step (vault-action, Node) goes to Vault (method token:
+# no login, no OIDC request). With NODE_USE_ENV_PROXY or --use-env-proxy, Node
+# would send them to HTTPS_PROXY. So in kernel mode the read step gets
+# NO_PROXY=*, and (not on Windows) the preload proxy-agent.cjs in direct mode,
+# which gives Node's global agents no proxy. NO_PROXY alone is not enough: the
+# runner does not change a job env variable that has the same name in another
+# case (for example no_proxy next to NO_PROXY).
 network_mode="${IN_NETWORK_MODE:-kernel}"
 proxy_port="${IN_PROXY_PORT:-1055}"
 proxy_url=""
 tailscaled_args=""
-proxy_env='{}'
+proxy_env='{"NO_PROXY":"*","no_proxy":"*"}'
 case "$network_mode" in
   kernel)
     # proxy-port has no effect in kernel mode. Not set gives 1055 (the default
     # in action.yml) or empty (prepare.sh run directly): no warning for these.
     if [ -n "${IN_PROXY_PORT:-}" ] && [ "$IN_PROXY_PORT" != 1055 ]; then
       printf '::warning title=vault-secrets::%s\n' "input proxy-port has no effect without network-mode: userspace. The action ignores it in kernel mode."
+    fi
+    # Git Bash on Windows gives a path that Node cannot load: NO_PROXY only.
+    if [ "${RUNNER_OS:-}" != Windows ]; then
+      preload="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/proxy-agent.cjs"
+      preload="${preload//\\/\\\\}"
+      preload="${preload//\"/\\\"}"
+      proxy_env="$(jq -cn --arg options "${NODE_OPTIONS:+$NODE_OPTIONS }--require=\"$preload\"" \
+        '{NO_PROXY:"*", no_proxy:"*", VAULT_SECRETS_PROXY_URL:"direct", NODE_OPTIONS:$options}')"
     fi
     ;;
   userspace)
@@ -345,6 +364,7 @@ if [ "$network_mode" = userspace ] && [ "$join" = false ]; then
 fi
 
 delimiter="vault_secrets_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+[[ "$spec" != *"$delimiter"* ]] || fail "internal error: output delimiter collision. Run the job again."
 {
   printf 'url=%s\n' "$url"
   printf 'join=%s\n' "$join"
