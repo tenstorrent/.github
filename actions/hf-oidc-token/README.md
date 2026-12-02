@@ -51,8 +51,10 @@ values in the log and in the job summary. Copy them into the ticket.
 
 ```yaml
 on:
-  # Do not add pull_request, pull_request_target or workflow_run: this file
-  # has a Hugging Face CI/CD identity.
+  # Do not add pull_request_target or workflow_run triggers: this file has a
+  # Hugging Face CI/CD identity. A pull_request run gets no token. Add
+  # pull_request only with if-no-token: warn, and skip the gated part on that
+  # run.
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
@@ -109,9 +111,11 @@ safe. Never pin a branch name such as `@main`.
 5. **Ignore stored tokens on the runner.** In the step that uses the token,
    set `HF_TOKEN_PATH` to a file that does not exist. Then the Hugging Face
    library cannot use an old token file on a self-hosted runner.
-6. **Events:** only `schedule` and `workflow_dispatch`, on the branch in the
-   identity. The action refuses other runs, also `push`. Never add
-   `pull_request_target` or `workflow_run` to the file.
+6. **Events:** the action gives a token only for `schedule` and
+   `workflow_dispatch`, on the branch in the identity. A `pull_request` run
+   gets no token: add `pull_request` only with `if-no-token: warn`. Other
+   events, also `push`, give no token. Never add `pull_request_target` or
+   `workflow_run` to the file: they always fail.
 7. **Protected branch:** the branch must have branch protection or a ruleset
    (GitHub then sets `GITHUB_REF_PROTECTED` to `true`). On an unprotected
    branch the action gives no token: anyone who can push to that branch could
