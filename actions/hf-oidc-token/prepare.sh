@@ -138,7 +138,7 @@ if [ "${GITHUB_REF_PROTECTED:-}" != true ]; then
 fi
 
 if [ -z "$resource" ]; then
-  stop "input resource is empty. Pass resource: \${{ vars.HF_OIDC_RESOURCE }}. If the repository has no variable HF_OIDC_RESOURCE, OSPO has not set up Hugging Face access for it yet: open an OSPO ticket."
+  stop "input resource is empty. Pass resource: \${{ vars.HF_OIDC_RESOURCE }}. The account name is in the organization variable HF_OIDC_RESOURCE. Possible causes: the workflow does not pass the variable to this input; a repository or environment variable with the same name is empty (it overrides the organization variable); the organization variable is not visible to this repository. If none applies, open an OSPO ticket."
 fi
 
 if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then

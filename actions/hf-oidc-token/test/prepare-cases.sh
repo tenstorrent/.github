@@ -112,6 +112,8 @@ expect_stop "only on branch main" GITHUB_REF=refs/tags/v1
 expect_stop "only on branch release" IN_BRANCH=release
 expect_stop "input resource is empty" IN_RESOURCE=
 expect_stop "input resource is empty" 'IN_RESOURCE=   '
+expect_stop "organization variable HF_OIDC_RESOURCE" IN_RESOURCE=
+expect_stop "it overrides the organization variable" IN_RESOURCE=
 expect_stop "id-token: write" ACTIONS_ID_TOKEN_REQUEST_URL=
 # Unprotected branch: a stop (owner decision). Empty or missing counts as not
 # protected. The branch check comes first: a wrong branch gives its own message.
