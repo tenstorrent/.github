@@ -13,8 +13,14 @@ set -euo pipefail
 DEFAULT_URL='https://vault-ospo.eng-svc.aws.tenstorrent.com'
 TOKEN_OUTPUT='VAULT_SECRETS_GITHUB_TOKEN'
 
+# Prints one error annotation and exits. Escapes the characters that end or
+# change a workflow command, as fail() in login.sh does.
 fail() {
-  printf '::error title=vault-secrets::%s\n' "$1"
+  local msg="$1"
+  msg="${msg//'%'/%25}"
+  msg="${msg//$'\r'/%0D}"
+  msg="${msg//$'\n'/%0A}"
+  printf '::error title=vault-secrets::%s\n' "$msg"
   exit 1
 }
 
@@ -50,15 +56,12 @@ role_in="${IN_ROLE:-}"
 role_in="${role_in#"${role_in%%[![:space:]]*}"}"
 role_in="${role_in%"${role_in##*[![:space:]]}"}"
 role_lower="$(lower "$role_in")"
-# Display copy of a value for a workflow command (::error): escapes '%', CR
-# and LF as GitHub documents for command data, and changes other control
-# characters to blanks. Only for messages; checks use the raw value.
+# Display copy of a value for a message of fail(): changes the control
+# characters other than CR and LF to blanks. fail() escapes '%', CR and LF.
+# Only for messages; checks use the raw value.
+CNTRL_NOT_CR_LF=$'\001\002\003\004\005\006\a\b\t\v\f\016\017\020\021\022\023\024\025\026\027\030\031\032\033\034\035\036\037\177'
 show() {
-  local v="$1"
-  v="${v//'%'/%25}"
-  v="${v//$'\r'/%0D}"
-  v="${v//$'\n'/%0A}"
-  printf '%s' "${v//[[:cntrl:]]/ }"
+  printf '%s' "${1//[$CNTRL_NOT_CR_LF]/ }"
 }
 # role-from (release 1.2). input: the role comes from input role, as in 1.1.
 # workflow-file: the role is <prefix>--<stem>, with the stem of the workflow
@@ -361,6 +364,7 @@ if [ "$network_mode" = userspace ] && [ "$join" = false ]; then
 fi
 
 delimiter="vault_secrets_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+[[ "$spec" != *"$delimiter"* ]] || fail "internal error: output delimiter collision. Run the job again."
 {
   printf 'url=%s\n' "$url"
   printf 'join=%s\n' "$join"

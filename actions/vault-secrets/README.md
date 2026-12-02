@@ -421,7 +421,11 @@ registers a mask for each GitHub token at once after its read, before the next
 read and before any output. For a token with `"` or `\` it also registers a
 mask for the JSON form of the token. So the JSON text of `tokens` shows `***`
 for each token in the log. A token with a control character (for example a
-line break, also at the end) is refused before any mask, and never printed. The runner masks a value
+line break, also at the end) is refused before any mask, and never printed.
+Since release 1.2, `login.sh` also checks the form of the OIDC token (three
+base64url parts) and of the Vault token (letters, digits, `.`, `_`, `-`)
+before their masks. A token in another form is refused, and never printed.
+The runner masks a value
 everywhere in the job log, also when it comes through a composite output, a
 JSON string or `fromJSON`. Do not print values anyway.
 

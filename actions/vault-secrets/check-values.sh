@@ -21,7 +21,10 @@ merged="$(jq --arg key "$TOKEN_OUTPUT" \
   '. + (if (env.TOKEN_VALUE // "") != "" then {($key): env.TOKEN_VALUE} else {} end)' \
   <<<"${VAULT_OUTPUTS:-{\}}")"
 
-empty="$(jq -r 'to_entries[] | select((.value // "") == "") | .key' <<<"$merged")"
+# An output name goes into a workflow command: jq escapes '%', CR and LF in it
+# (as GitHub documents for command data), so one name stays on one line.
+empty="$(jq -r 'to_entries[] | select((.value // "") == "") | .key
+  | gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A")' <<<"$merged")"
 if [ -n "$empty" ]; then
   while IFS= read -r name; do
     [ "$name" = "$TOKEN_OUTPUT" ] && name="github-token"

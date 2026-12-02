@@ -149,8 +149,8 @@ not_sent_cause() {
 vault_said() {
   local err
   err="$(printf '%s' "$body" | jq -r '(.errors // [])[0] // empty | tostring' 2>/dev/null || true)"
-  err="${err//$'\r'/ }"
-  err="${err//$'\n'/ }"
+  # Every control character (also CR, LF and ESC) becomes a blank.
+  err="${err//[[:cntrl:]]/ }"
   err="${err//::/}"
   printf 'Vault said: %s.' "${err:0:300}"
 }

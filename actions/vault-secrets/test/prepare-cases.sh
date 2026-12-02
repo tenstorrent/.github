@@ -760,4 +760,43 @@ else
   echo "OK: kernel, auto, on the tailnet: join=false, no proxy check"
 fi
 
+# ── Workflow command output (release 1.2) ───────────────────────────────────
+# fail() escapes '%', CR and LF in every message: a value in a message cannot
+# start a workflow command of its own. RUNNER_OS goes into a message as is.
+run_env IN_NETWORK_MODE=userspace RUNNER_OS="Win"$'\n'"::warning::pwnedP%0Ax"$'\r'"y"
+if [ "$rc" -eq 0 ] || [ "$(wc -l <"$work/log" | tr -d ' ')" -ne 1 ] \
+  || ! grep -q -x -F -- '::error title=vault-secrets::input network-mode userspace needs a Linux runner (this runner: Win%0A::warning::pwnedP%250Ax%0Dy).' "$work/log"; then
+  echo "::error::fail() with LF, CR and % in a value: not one escaped error line"
+  sed 's/^::/: :/' "$work/log"
+  status=1
+else
+  echo "OK: fail() escapes LF, CR and % in a value"
+fi
+# A message with show(): the same text as in release 1.1 ('%', CR and LF
+# escaped one time, other control characters as blanks).
+run_env IN_ROLE_FROM=workflow-file IN_ROLE= \
+  GITHUB_WORKFLOW_REF="tenstorrent/.github/.github/workflows/a.yml@x"$'\n'"::warning::pwnedQ"$'\033'"%"$'\r'
+if [ "$rc" -eq 0 ] || [ "$(wc -l <"$work/log" | tr -d ' ')" -ne 1 ] \
+  || ! grep -q -F -- "GITHUB_WORKFLOW_REF 'tenstorrent/.github/.github/workflows/a.yml@x%0A::warning::pwnedQ %25%0D' is not in the form" "$work/log"; then
+  echo "::error::show() in fail(): not escaped one time"
+  sed 's/^::/: :/' "$work/log"
+  status=1
+else
+  echo "OK: show() in fail(): escaped one time"
+fi
+# The delimiter of output spec must not be in the value. A fake od gives a
+# known delimiter, and secrets holds it: prepare.sh refuses, and writes no output.
+mkdir -p "$work/fake-od"
+printf '#!/usr/bin/env bash\necho " 00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff"\n' >"$work/fake-od/od"
+chmod +x "$work/fake-od/od"
+run_env PATH="$work/fake-od:$PATH" \
+  IN_SECRETS="kv/data/x value | A ;${nl}vault_secrets_00112233445566778899aabbccddeeff${nl}kv/data/y value | B"
+if [ "$rc" -eq 0 ] || ! grep -q -F -- 'internal error: output delimiter collision.' "$work/log" \
+  || [ -s "$work/out" ]; then
+  echo "::error::delimiter in secrets: prepare.sh did not refuse it, or wrote an output"
+  status=1
+else
+  echo "OK: delimiter in secrets: refused, no output"
+fi
+
 exit "$status"

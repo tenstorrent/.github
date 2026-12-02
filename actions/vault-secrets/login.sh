@@ -4,7 +4,9 @@
 # can show Vault's error text and the facts of the run when Vault refuses.
 #
 # Secrets: the OIDC JWT and the Vault token. Each gets '::add-mask::' at once,
-# before anything else can print it. Neither is ever echoed, in argv, or in a
+# before anything else can print it. Release 1.2: before the mask, jq checks
+# the form of each (BAD_JWT, BAD_VAULT_TOKEN). A value in another form is
+# refused, and never printed. Neither is ever echoed, in argv, or in a
 # file. The one exception: the Vault token goes to the step output vault-token,
 # which the token step (read-token.sh) and the read step (hashicorp/vault-action,
 # method token) read. The action
@@ -42,6 +44,17 @@ RETRY_DELAY=2
 # the times of the name lookup and of the start of the transfer. curl writes
 # this line also when it fails.
 WRITE_OUT='\n%{http_code} %{http_connect} %{time_namelookup} %{time_pretransfer}'
+# jq filters, true when the answer has a value that is not empty and not in
+# the expected form: the OIDC token in .value, and the Vault token in
+# .auth.client_token. \A and \z: the whole string (jq '$' also matches before
+# a line break). Vault tokens: hvs./hvb./s./b. with base62 or base64url
+# (Vault token_store.go), and a '.<namespace>' suffix.
+# shellcheck disable=SC2016 # $v is a jq variable.
+BAD_JWT='(.value // "") as $v | if $v == "" then false elif ($v | type) != "string" then true
+  else ($v | test("\\A[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\z") | not) end'
+# shellcheck disable=SC2016 # $v is a jq variable.
+BAD_VAULT_TOKEN='(.auth.client_token? // "") as $v | if $v == "" then false elif ($v | type) != "string" then true
+  else ($v | test("\\A[A-Za-z0-9._-]+\\z") | not) end'
 
 # Prints one error annotation and exits. Escapes the characters that end or
 # change a workflow command.
@@ -148,6 +161,15 @@ code="" body=""
 [ "$rc" -ne 0 ] || split_response "$response"
 jwt=""
 if [ "$rc" -eq 0 ] && [ "$code" = 200 ]; then
+  # Check the value before any byte of it goes into a workflow command. A
+  # GitHub OIDC token is three base64url words with '.' between them. Any
+  # other value (a line break, '%', a JSON value that is not a string) is
+  # refused before its mask, without printing it. jq checks the JSON string,
+  # so no byte is lost (command substitution drops a line break at the end).
+  if printf '%s' "$body" | jq -e "$BAD_JWT" >/dev/null 2>&1; then
+    response="" body=""
+    fail "GitHub gave an OIDC token in a form that the action does not expect. The action does not use it. Run the job again. If this occurs again, report it to OSPO."
+  fi
   jwt="$(printf '%s' "$body" | jq -r '.value // empty' 2>/dev/null || true)"
 fi
 response="" body=""
@@ -210,6 +232,11 @@ done
 jwt=""
 vault_token=""
 if [ "$rc" -eq 0 ] && [ "$code" = 200 ]; then
+  # The same check as for the OIDC token above, before the mask.
+  if printf '%s' "$body" | jq -e "$BAD_VAULT_TOKEN" >/dev/null 2>&1; then
+    body=""
+    fail "Vault gave a token in a form that the action does not expect. The action does not use it. Report this to OSPO."
+  fi
   vault_token="$(printf '%s' "$body" | jq -r '.auth.client_token // empty' 2>/dev/null || true)"
   if [ -n "$vault_token" ]; then
     printf '::add-mask::%s\n' "$vault_token"
@@ -231,8 +258,8 @@ fi
 if [ -z "$vault_token" ]; then
   # Refused. Only the first Vault error text is printed, never the body.
   err="$(printf '%s' "$body" | jq -r '(.errors // [])[0] // empty | tostring' 2>/dev/null || true)"
-  err="${err//$'\r'/ }"
-  err="${err//$'\n'/ }"
+  # Every control character (also CR, LF and ESC) becomes a blank.
+  err="${err//[[:cntrl:]]/ }"
   err="${err//::/}"
   err="${err:0:300}"
   said="Vault said: ${err:-(no error text)}."

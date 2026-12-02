@@ -22,6 +22,8 @@ ROLE = PREFIX + "--proxy-test"
 # prepare.sh turns the key `proxy-test` into the token set <org>--<repo>--proxy-test;
 # read-token.sh reads it with curl from the first engine (github).
 TOKEN_PATH = "/v1/github/token/" + PREFIX + "--proxy-test"
+# Three base64url words, like a GitHub OIDC token: login.sh checks the form.
+OIDC_JWT = "fake-oidc.fake-jwt.fake-signature"
 # OIDC_ROUTE: direct; corporate-proxy (NO_PROXY lists Vault); corporate-proxy-strict
 # (release 1.2: NO_PROXY does not list Vault, and NODE_USE_ENV_PROXY=1).
 ROUTE = os.environ.get("OIDC_ROUTE", "direct")
@@ -49,7 +51,7 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
         assert self.path == "/v1/auth/jwt-github/login"
-        assert body == {"role": ROLE, "jwt": "fake-oidc-jwt"}
+        assert body == {"role": ROLE, "jwt": OIDC_JWT}
         record("login", self.path)
         if (ROOT / "deny-login").exists():
             self.respond({"errors": ["fixture: permission denied"]}, 403)
@@ -61,7 +63,7 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
             # login.sh sends "bearer"; the scheme is not case-sensitive.
             assert self.headers["Authorization"].lower() == "bearer fake-request-token"
             record("oidc", self.path)
-            self.respond({"value": "fake-oidc-jwt"})
+            self.respond({"value": OIDC_JWT})
         elif self.path.startswith("/v1/sys/health?"):
             record("health", self.path)
             self.respond({"initialized": True, "sealed": False})

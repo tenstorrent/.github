@@ -57,7 +57,8 @@ claims_noenv='{"repository":"tenstorrent/.github","ref":"refs/heads/main","event
 jwt_noenv="$(b64url '{"alg":"RS256","typ":"JWT"}').$(b64url "$claims_noenv").dummysignature9876543210"
 
 # ── Fake curl ───────────────────────────────────────────────────────────────
-# Answers by URL. FAKE_OIDC and FAKE_LOGIN choose the answer. Writes argv (one
+# Answers by URL. FAKE_OIDC and FAKE_LOGIN choose the answer. The answer raw
+# gives FAKE_RAW_BODY with HTTP code FAKE_RAW_CODE (default 200; OIDC: 200). Writes argv (one
 # line per call) to FAKE_ARGV, headers read from '-H @file' to FAKE_HEADERS,
 # and the request body to FAKE_BODY.
 # Like curl, it writes the -w line also when it fails, with the values that
@@ -124,6 +125,7 @@ case "$target" in
   *'audience='*)
     case "$FAKE_OIDC" in
       ok) answer 200 "{\"count\":1,\"value\":\"$FAKE_JWT\"}" ;;
+      raw) answer 200 "$FAKE_RAW_BODY" ;;
       empty) answer 200 '{}' ;;
       denied) answer 403 '{"message":"no"}' ;;
       timeout) fails 28 'Operation timed out' 000 000 0.001200 0.010500 ;;
@@ -142,6 +144,7 @@ case "$target" in
       e500) answer 500 '{"errors":["internal ::error::boom\nsecond line"]}' ;;
       e503) answer 503 '{"errors":["Vault is sealed"]}' ;;
       nobody) answer 502 '<html>bad gateway</html>' ;;
+      raw) answer "${FAKE_RAW_CODE:-200}" "$FAKE_RAW_BODY" ;;
       *) vault_fail "$mode" ;;
     esac
     ;;
@@ -177,6 +180,7 @@ case "$target" in
       ratelimit) answer 429 '{"errors":["rate limit quota exceeded"]}' ;;
       e500) answer 500 '{"errors":["installation ::error:: not found\nsecond line"]}' ;;
       nobody) answer 502 '<html>bad gateway</html>' ;;
+      raw) answer "${FAKE_RAW_CODE:-200}" "$FAKE_RAW_BODY" ;;
       *) vault_fail "$mode" ;;
     esac
     ;;
@@ -363,11 +367,11 @@ else
   echo "OK: login, role-from workflow-file: one login, success line with source workflow-file"
 fi
 no_leaks 'login, role-from workflow-file'
-# A JWT that cannot be decoded: the facts come from the runner env. Control
+# A JWT (in the form of three words) that cannot be decoded: the facts come from the runner env. Control
 # characters there become blanks, and '%' is escaped (%25) in the annotation.
 refused 'facts from the runner env, control characters' \
   'workflow=tenstorrent/.github/.github/workflows/x.yml@refs/heads/a ::warning::b c%250Ad.' \
-  FAKE_LOGIN=notfound FAKE_JWT=not-a-jwt ROLE_SOURCE=full \
+  FAKE_LOGIN=notfound FAKE_JWT=not.a.jwt ROLE_SOURCE=full \
   GITHUB_WORKFLOW_REF="tenstorrent/.github/.github/workflows/x.yml@refs/heads/a"$'\n'"::warning::b"$'\033'"c%0Ad"
 if [ "$(printf '%s\n' "$log" | grep -c '^::warning')" -ne 0 ] || printf '%s\n' "$log" | LC_ALL=C grep -q $'\033'; then
   bad "facts from the runner env: an injected command line or a control character in the log"
@@ -1237,6 +1241,92 @@ for script in "$login" "$read_token" "$check"; do
   if grep -n -E '^[[:space:]]*set[[:space:]]+-[a-z]*x' "$script"; then
     echo "::error::$(basename "$script") uses set -x"
     status=1
+  fi
+done
+
+# ── Values from Vault and GitHub in workflow commands (release 1.2) ────────
+# login.sh checks the form of the OIDC token and of the Vault token before the
+# mask, inside jq (no byte lost). A value in another form fails the step
+# before any '::add-mask::' line of it, the log has no part of it, no
+# workflow command that the script did not write, and no output.
+# $1 title, $2 the message, $3 a text of the value that must not be in the
+# log, $4 'jwt' (no mask at all, no login sent) or 'vault' (only the JWT mask).
+unsafe_refused() {
+  local title="$1" want="$2" part="$3" kind="$4" allowed
+  shift 4
+  run_login "$@"
+  allowed='^::error title=vault-secrets::'
+  [ "$kind" = jwt ] || allowed="$allowed|^::add-mask::$jwt\$"
+  if [ "$rc" -eq 0 ]; then
+    bad "$title: login.sh succeeded, expected a failure"
+  elif ! printf '%s\n' "$log" | grep -F -- '::error title=vault-secrets::' | grep -q -F -- "$want"; then
+    bad "$title: login.sh failed, but not with the message '$want'"
+  elif printf '%s\n' "$log" | grep -q -F -- "$part"; then
+    bad "$title: a part of the value is in the log"
+  elif printf '%s\n' "$log" | grep '::' | grep -v -q -E -- "$allowed"; then
+    bad "$title: the log has a workflow command that the script did not write"
+  elif printf '%s\n' "$log" | grep -q '^vault-token<<'; then
+    bad "$title: login.sh wrote output vault-token"
+  elif [ "$kind" = jwt ] && [ "$(login_calls)" -ne 0 ]; then
+    bad "$title: login.sh sent the login"
+  else
+    echo "OK: unsafe value refused: $title"
+  fi
+}
+bad_jwt='GitHub gave an OIDC token in a form that the action does not expect. The action does not use it.'
+unsafe_refused 'JWT with LF and a command' "$bad_jwt" pwnedJ1 jwt \
+  FAKE_OIDC=raw FAKE_RAW_BODY='{"value":"aa.bb.cc\n::warning::pwnedJ1"}'
+unsafe_refused 'JWT with CR' "$bad_jwt" pwnedJ2 jwt \
+  FAKE_OIDC=raw FAKE_RAW_BODY='{"value":"aa.bb.cc\r::warning::pwnedJ2"}'
+unsafe_refused 'JWT with %0A' "$bad_jwt" pwnedJ3 jwt \
+  FAKE_OIDC=raw FAKE_RAW_BODY='{"value":"aa.bb.cc%0A::warning::pwnedJ3"}'
+unsafe_refused 'JWT with a trailing LF' "$bad_jwt" pwnedJ4 jwt \
+  FAKE_OIDC=raw FAKE_RAW_BODY='{"value":"aa.bb.pwnedJ4\n"}'
+unsafe_refused 'JWT that is a JSON object' "$bad_jwt" pwnedJ5 jwt \
+  FAKE_OIDC=raw FAKE_RAW_BODY='{"value":{"a":"pwnedJ5"}}'
+bad_vt='Vault gave a token in a form that the action does not expect. The action does not use it. Report this to OSPO.'
+unsafe_refused 'Vault token with LF and a command' "$bad_vt" pwnedV1 vault \
+  FAKE_LOGIN=raw FAKE_RAW_BODY='{"auth":{"client_token":"hvs.x\n::warning::pwnedV1"}}'
+unsafe_refused 'Vault token with CR' "$bad_vt" pwnedV2 vault \
+  FAKE_LOGIN=raw FAKE_RAW_BODY='{"auth":{"client_token":"hvs.x\r::warning::pwnedV2"}}'
+unsafe_refused 'Vault token with %0A' "$bad_vt" pwnedV3 vault \
+  FAKE_LOGIN=raw FAKE_RAW_BODY='{"auth":{"client_token":"hvs.x%0A::warning::pwnedV3"}}'
+unsafe_refused 'Vault token with a trailing LF' "$bad_vt" pwnedV4 vault \
+  FAKE_LOGIN=raw FAKE_RAW_BODY='{"auth":{"client_token":"hvs.pwnedV4\n"}}'
+unsafe_refused 'Vault token that is a JSON array' "$bad_vt" pwnedV5 vault \
+  FAKE_LOGIN=raw FAKE_RAW_BODY='{"auth":{"client_token":["hvs.pwnedV5"]}}'
+# Real token forms pass: service (hvs.), batch (hvb., base64url), old (s.),
+# with a namespace suffix.
+for t in hvs.CAESIJ0abc_DEF-123xyz hvb.AAAAAQJ_x-y.Z0Z s.AbCdEf0123456789abcdefgh hvs.Abc123.nsX9; do
+  run_login FAKE_VAULT_TOKEN="$t"
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$log" | grep -q -x -F -- "::add-mask::$t"; then
+    bad "Vault token $t: refused, expected a login"
+  else
+    echo "OK: Vault token form accepted: $t"
+  fi
+done
+# Every control character in Vault's error text becomes a blank: login and read.
+refused 'error text with ESC and BEL' \
+  'Vault refused the login with role tenstorrent--.github--vault-action-test (HTTP 400). Vault said: bad  [31m red bell.' \
+  FAKE_LOGIN=raw FAKE_RAW_CODE=400 FAKE_RAW_BODY='{"errors":["bad\u001b\u001b[31m red\u0007bell"]}'
+if printf '%s\n' "$log" | LC_ALL=C grep -q $'[\033\007]'; then
+  bad "error text with ESC and BEL: a control character is in the log"
+fi
+read_refused 'error text with ESC' 'github' 'Vault said: bad [31m red bell.' \
+  FAKE_ENGINES='github=raw' FAKE_RAW_CODE=500 FAKE_RAW_BODY='{"errors":["bad\u001b[31m red\u0007bell"]}'
+if printf '%s\n' "$log" | LC_ALL=C grep -q $'[\033\007]'; then
+  bad "token read, error text with ESC: a control character is in the log"
+fi
+# check-values.sh: an output name with '%', CR or LF stays on one line, escaped.
+for case in 'a%0A::warning::pwnedC|a%250A::warning::pwnedC' 'b\n::warning::pwnedD|b%0A::warning::pwnedD' \
+  'c\r::warning::pwnedE|c%0D::warning::pwnedE'; do
+  name="${case%%|*}" want="${case#*|}"
+  run_check "{\"$name\":\"\"}" ''
+  if [ "$rc" -eq 0 ] || [ "$(printf '%s\n' "$log" | grep -c '')" -ne 1 ] \
+    || [ "$log" != "::error::Vault gave an empty value for $want. The value stored in Vault is empty. Ask the owner of the secret to store it again." ]; then
+    bad "check: output name '$name': not one escaped error line"
+  else
+    echo "OK: check: output name '$name' escaped"
   fi
 done
 
