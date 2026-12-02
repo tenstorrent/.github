@@ -98,13 +98,15 @@ inputs:
 outputs:
   token:
     description: >-
-      The GitHub token from `github-token` (with a list: of the first entry).
+      The GitHub token from `github-token`. When `github-token` is a list, this
+      is the token of the first entry.
       Empty when `github-token` is not set or the action failed. Masked in logs.
     value: ${{ steps.check.outcome == 'success' && (steps.token.outputs.token || steps.vault.outputs.VAULT_SECRETS_GITHUB_TOKEN) || '' }}
   tokens:
     description: >-
-      Since release 1.2. JSON object with one key per token key in `github-token`
-      (the short key, also for a full name). Read a token with
+      Since release 1.2. JSON object with one entry for each token in
+      `github-token`. The name of each entry is the short token key, also when
+      `github-token` gives the full token name. Read a token with
       `fromJSON(steps.<id>.outputs.tokens)['<key>']`. `{}` when `github-token`
       is not set or is a Vault path, or when the action failed. Values are masked in logs.
     value: ${{ steps.check.outcome == 'success' && steps.check.outputs.tokens || '{}' }}
