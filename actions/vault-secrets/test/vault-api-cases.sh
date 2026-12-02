@@ -1330,4 +1330,69 @@ for case in 'a%0A::warning::pwnedC|a%250A::warning::pwnedC' 'b\n::warning::pwned
   fi
 done
 
+# ── Answers that are not exactly one JSON document (release 1.2) ──────────
+# The check and the value come from one jq parse of the whole body as a
+# stream: a second document, a parse error before or after a valid document,
+# an empty body or a top-level array is refused before any mask, and the log
+# has no part of the body.
+not_one_jwt='GitHub gave an answer to the OIDC token request that is not one JSON document.'
+not_one_vt='Vault gave an answer to the login that is not one JSON document (HTTP 200).'
+for body in '{"value":"aa.bb.cc\n::warning::pwnS1"} {}' \
+  '{"value":"aa.bb.cc"} {"value":"aa.bb.cc\n::warning::pwnS1"}' \
+  '{"value":"aa.bb.pwnS1"} garbage' 'garbage {"value":"aa.bb.pwnS1"}' '' '[{"value":"aa.bb.pwnS1"}]'; do
+  unsafe_refused "OIDC answer '$body'" "$not_one_jwt" pwnS1 jwt FAKE_OIDC=raw FAKE_RAW_BODY="$body"
+done
+for body in '{"auth":{"client_token":"hvs.x\n::warning::pwnS2"}} {}' \
+  '{"auth":{"client_token":"hvs.ok"}} {"auth":{"client_token":"hvs.x\n::warning::pwnS2"}}' \
+  '{"auth":{"client_token":"hvs.pwnS2"}} garbage' 'garbage {"auth":{"client_token":"hvs.pwnS2"}}' '' \
+  '[{"auth":{"client_token":"hvs.pwnS2"}}]'; do
+  unsafe_refused "login answer '$body'" "$not_one_vt" pwnS2 vault FAKE_LOGIN=raw FAKE_RAW_BODY="$body"
+done
+
+# read-token.sh: the same for the GitHub token, single and list path. A token
+# that is not a string is refused too.
+read_unsafe() {
+  local title="$1" want="$2" part="$3"
+  shift 3
+  run_read "$@"
+  if [ "$rc" -eq 0 ]; then
+    bad "$title: read-token.sh succeeded, expected a failure"
+  elif ! printf '%s\n' "$log" | grep -F -- '::error title=vault-secrets::' | grep -q -F -- "$want"; then
+    bad "$title: read-token.sh failed, but not with the message '$want'"
+  elif printf '%s\n' "$log" | grep -q -F -- "$part"; then
+    bad "$title: a part of the value is in the log"
+  elif printf '%s\n' "$log" | grep -q -E '^tokens?<<'; then
+    bad "$title: read-token.sh wrote an output"
+  elif printf '%s\n' "$log" | grep '::' | grep -v -q -E '^::(error title=vault-secrets::|add-mask::'"$gh_token"'$)'; then
+    bad "$title: the log has a workflow command that the script did not write"
+  else
+    echo "OK: token read refused: $title"
+  fi
+}
+not_one_gh="Vault gave an answer for GitHub token set $set_name (from github-token: contents-read) that the action does not expect (not one JSON document, or a token that is not a string)."
+for body in '{"data":{"token":"ghs_x\n::warning::pwnS3"}} {}' \
+  '{"data":{"token":"ghs_ok"}} {"data":{"token":"ghs_x\n::warning::pwnS3"}}' \
+  '{"data":{"token":"ghs_pwnS3"}} garbage' 'garbage {"data":{"token":"ghs_pwnS3"}}' '' \
+  '[{"data":{"token":"ghs_pwnS3"}}]' '{"data":{"token":{"a":"ghs_pwnS3"}}}'; do
+  read_unsafe "single, answer '$body'" "$not_one_gh" pwnS3 \
+    FAKE_ENGINES='github=raw' FAKE_RAW_BODY="$body"
+done
+read_unsafe 'list, 2nd entry: valid document and garbage' \
+  "Vault gave an answer for GitHub token set $set2 (from github-token: Metadata-Read) that the action does not expect" pwnS4 \
+  TOKEN_LIST="$list2" FAKE_ENGINES="github:$set_name=ok github:$set2=raw" FAKE_RAW_BODY='{"data":{"token":"ghs_pwnS4"}} garbage'
+
+# Vault error text: only from a body that is exactly one JSON document.
+refused 'login error text in two documents' 'Vault said: (no error text).' \
+  FAKE_LOGIN=raw FAKE_RAW_CODE=400 FAKE_RAW_BODY='{"errors":["first"]} {"errors":["::warning::pwnS5"]}'
+if printf '%s\n' "$log" | grep -q -F -e pwnS5 -e first; then
+  bad "login error text in two documents: a part of the body is in the log"
+fi
+refused 'login error text, then garbage' 'Vault said: (no error text).' \
+  FAKE_LOGIN=raw FAKE_RAW_CODE=400 FAKE_RAW_BODY='{"errors":["pwnS6"]} garbage'
+read_refused 'read error text in two documents' 'github' 'Vault said: .' \
+  FAKE_ENGINES='github=raw' FAKE_RAW_CODE=500 FAKE_RAW_BODY='{"errors":["first"]} {"errors":["::warning::pwnS7"]}'
+if printf '%s\n' "$log" | grep -q -F -e pwnS7 -e first; then
+  bad "read error text in two documents: a part of the body is in the log"
+fi
+
 exit "$status"
