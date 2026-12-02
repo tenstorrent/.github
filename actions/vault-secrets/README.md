@@ -364,10 +364,24 @@ name after `|` (in any case), and to the name that hashicorp/vault-action makes
 from the field when a line has no `| <NAME>`. A path that only contains the
 text is accepted.
 
-When the action fails, `token` is empty, and `secrets` and `tokens` are `{}`.
-When the step is skipped (an `if:` that is false), these outputs are empty.
-`fromJSON('')` is an error. For a login that is optional, read a value with
-`fromJSON(steps.<id>.outputs.secrets || '{}').<NAME>`.
+The values of the outputs when there is no value to give:
+
+| Case | `token` | `secrets` | `tokens` |
+|---|---|---|---|
+| The action ran and failed (any `failed-step`) | `''` | `'{}'` | `'{}'` |
+| The action ran without `github-token`, or with a Vault path in it | `''` | the values of `secrets` | `'{}'` |
+| Your step with the action did not run (its `if:` is false, or an earlier step failed) | `''` | `''` | `''` |
+
+The first two rows come from the output expressions in `action.yml`. The
+failure jobs of the test workflow check the first row. The last row: the
+action does not run at all, so it sets no output. The
+[steps context](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#steps-context)
+of GitHub then has no output for the step, and a property that does not exist
+gives an empty string. The test workflow does not test this row.
+`fromJSON('')` is an error. If the step with the action can be skipped, or for a
+login that is optional, read a value with
+`fromJSON(steps.<id>.outputs.secrets || '{}').<NAME>` or
+`fromJSON(steps.<id>.outputs.tokens || '{}')['<key>']`.
 
 To get more than one GitHub token in one call, put the keys in `github-token`
 (release 1.2), not Vault paths in `secrets`. See
