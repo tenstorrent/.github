@@ -26,28 +26,62 @@ The job needs this permission:
 ```
 
 Pin the action to its release tag. The current release is
-`vault-secrets-v1.1.0`. The section [Releases](#releases) tells why this is
+`vault-secrets-v1.2.0`. The section [Releases](#releases) tells why this is
 safe. Never pin a branch name such as `@main`.
+
+### 1. Get the values
+
+Add the action as one step. Give the step an `id`, so that later steps can
+name its outputs:
 
 ```yaml
       - id: vault
-        uses: tenstorrent/.github/actions/vault-secrets@vault-secrets-v1.1.0
+        uses: tenstorrent/.github/actions/vault-secrets@vault-secrets-v1.2.0
         with:
           github-token: lib-read
           secrets: |
             kv/data/tenstorrent/example-app/upload api_key | UPLOAD_API_KEY
-
-      - name: Use the values
-        env:
-          GH_TOKEN: ${{ steps.vault.outputs.token }}
-          KEY: ${{ fromJSON(steps.vault.outputs.secrets).UPLOAD_API_KEY }}
-        run: ./upload.sh
 ```
 
-Give values to later steps through `env:`. Do not put
-`${{ steps.vault.outputs.* }}` in `run:` text.
+This step only gets the values. It puts them in its outputs. It does not set
+an environment variable, and no other step gets a value from it automatically.
 
-This example has no `role`, so the action uses the default role of the
+### 2. Give the values to each step that needs them
+
+Each step that uses a token or a secret must have its own `env:` section. In
+that section, you choose a variable name and set it to an output of the action
+step. The step then reads the value from that variable. A step without this
+`env:` section does not get the value.
+
+```yaml
+      - name: Upload the package   # your own step
+        env:
+          GH_TOKEN: ${{ steps.vault.outputs.token }}
+          UPLOAD_API_KEY: ${{ fromJSON(steps.vault.outputs.secrets).UPLOAD_API_KEY }}
+        run: ./upload.sh           # your own script; it reads GH_TOKEN and UPLOAD_API_KEY
+```
+
+`./upload.sh` is an example name for your own script. The action does not
+supply it. If a second step needs a value, add an `env:` section to that step
+too.
+
+> [!NOTE]
+> The action does not set environment variables for the job. This is
+> intentional.
+>
+> - **Transparency:** the workflow file shows which step gets which token or
+>   secret, and under which variable name. A reviewer does not have to read the
+>   code of the action to find this.
+> - **Security:** a value reaches only the steps that name it. Other steps of
+>   the job, and the actions and tools that they run, do not get it. A variable
+>   for the full job would give each token to all later steps.
+>
+> For the same reason, do not put values in job-level `env:`, and do not put
+> `${{ steps.vault.outputs.* }}` in `run:` text. Text in `run:` becomes part
+> of the script before the shell starts, so a value there can change the
+> command.
+
+The example in step 1 has no `role`, so the action uses the default role of the
 repository (`tenstorrent--example-app`). For a named workflow entry, set its
 short name, for example `role: nightly`.
 
@@ -62,18 +96,38 @@ line (commas or blanks between the keys also work):
 
 ```yaml
       - id: vault
-        uses: tenstorrent/.github/actions/vault-secrets@vault-secrets-vX.Y.Z # 1.2.0 or later
+        uses: tenstorrent/.github/actions/vault-secrets@vault-secrets-v1.2.0
         with:
           github-token: |
             lib-read
             repo-admin
+```
 
-      - name: Use the tokens
+The action step puts all tokens in output `tokens`. As with one token, each
+step that uses a token must have its own `env:` section. Give a step only the
+tokens that it needs:
+
+```yaml
+      - name: Read the library     # your own step; it gets one token
         env:
           GH_TOKEN: ${{ fromJSON(steps.vault.outputs.tokens)['lib-read'] }}
+        run: ./read-library.sh     # your own script; it reads GH_TOKEN
+
+      - name: Change the settings  # your own step; it gets the other token
+        env:
           ADMIN_TOKEN: ${{ fromJSON(steps.vault.outputs.tokens)['repo-admin'] }}
-        run: ./sync.sh
+        run: ./change-settings.sh  # your own script; it reads ADMIN_TOKEN
 ```
+
+The script names are examples for your own scripts. The action does not
+supply them.
+
+> [!NOTE]
+> The action does not set environment variables for the tokens of a list. You
+> give each token to a step in the `env:` section of that step, for the reasons
+> in [Usage](#usage): the workflow file shows where each token goes, and a
+> token with more access (here `repo-admin`) reaches only the step that needs
+> it.
 
 The workflow names the keys only. It does not name a Vault engine or a Vault
 path. The rules for a list (two or more entries):
@@ -103,7 +157,7 @@ Pin the release tag. Do not pin a branch name such as `@main`: a branch
 moves.
 
 ```yaml
-uses: tenstorrent/.github/actions/vault-secrets@vault-secrets-v1.1.0
+uses: tenstorrent/.github/actions/vault-secrets@vault-secrets-v1.2.0
 ```
 
 Pinning the tag is safe because releases of this repository are immutable. A
@@ -118,15 +172,92 @@ Existing workflows that pin the commit of a release, for example
 work. They do not need a change. Use the tag form in new workflows, and when
 you next change a workflow.
 
-Current release: [`vault-secrets-v1.1.0`](https://github.com/tenstorrent/.github/releases/tag/vault-secrets-v1.1.0). New releases are listed on the [Releases page](https://github.com/tenstorrent/.github/releases).
+Current release: [`vault-secrets-v1.2.0`](https://github.com/tenstorrent/.github/releases/tag/vault-secrets-v1.2.0). New releases are listed on the [Releases page](https://github.com/tenstorrent/.github/releases).
 To see the commit of a release, run
-`gh api repos/tenstorrent/.github/commits/vault-secrets-v1.1.0 --jq .sha`.
+`gh api repos/tenstorrent/.github/commits/vault-secrets-v1.2.0 --jq .sha`.
 This gives the commit also when the tag is an annotated tag.
 
 | Release | Commit |
 |---|---|
+| `vault-secrets-v1.2.0` | `8f2f581a6813d822db3441fe22292b38fc5362bd` |
 | `vault-secrets-v1.1.0` | `8909e7247ace56b203bb0db68cc9dc8fd095c6bc` |
 | `vault-secrets-v1.0.0` | `a697f1bb22ad8b488b0ac63f9a261e462179fe13` |
+
+### What is new in 1.2
+
+- New input `role-from`. With `role-from: workflow-file`, the role is
+  `<org>--<repo>--<file name of the workflow, without .yml or .yaml>`, in
+  lower case. The file is the workflow that started the run. In a called
+  reusable workflow, this is the file of the caller. Do not set `role`
+  together with `role-from: workflow-file`; the action refuses that. The
+  default `role-from: input` does the same as 1.1. See
+  [Role from the workflow file name](#role-from-the-workflow-file-name-release-12).
+- `github-token` takes up to 10 token keys, separated by new lines, commas or
+  blanks. The action logs in one time and reads all tokens. Output `token` has
+  the token of the first entry. New output `tokens` is a JSON object with one
+  entry for each key. In a list, a Vault path with `/` is not allowed. If one
+  read fails, the action fails and gives no token. See
+  [More than one GitHub token](#more-than-one-github-token-release-12).
+- New inputs `network-mode` and `proxy-port`. `network-mode: userspace` is for
+  Linux runner pods without `/dev/net/tun` or `NET_ADMIN`. Tailscale then runs
+  in userspace mode, and all Vault requests go through its proxy on
+  `127.0.0.1:<proxy-port>` (default 1055). It needs Node 24.5 or newer on the
+  runner. The default `network-mode: kernel` does the same as 1.1. See
+  [Linux runner pods without TUN](#linux-runner-pods-without-tun-release-12).
+- Vault requests ignore the proxy of the runner environment (`http_proxy`,
+  `https_proxy`, `all_proxy`), in both network modes. In 1.1 they went to that
+  proxy and could fail at "Wait for Vault" (for example HTTP 403). The GitHub
+  OIDC request and the other steps of the job keep the proxy settings of the
+  runner. See [Proxy settings of the runner](#proxy-settings-of-the-runner-release-12).
+- The Vault login and the token read get a new try when the request did not
+  leave the runner (for example a name lookup failure or a refused
+  connection): up to 3 tries, 2 seconds apart. A request that was sent is not
+  sent again. See [Time limit](#time-limit).
+- New error messages for a login or token read that did not reach Vault, for a
+  connection that broke after the action sent the request, and for answers in
+  a form that the action does not expect. See [Failures](#failures).
+- Stricter checks. The action checks the form of the GitHub OIDC token and of
+  the Vault token before it uses them. It accepts exactly one JSON document as
+  a Vault answer. It escapes names and values that it writes to the log or to
+  error annotations. It masks each token before the token goes to an output.
+- No input or output was removed. The values of `failed-step` did not change.
+  The default role, short role names, short token keys, a full Vault path as a
+  single `github-token`, the check for empty values and the allowed
+  `vault-url` values did not change.
+
+### Upgrade from 1.1
+
+No change is required. Change the pin to `@vault-secrets-v1.2.0`. A workflow
+that keeps the commit form changes the pin to the commit of
+`vault-secrets-v1.2.0` (see the table above) and the comment to
+`# vault-secrets-v1.2.0`.
+
+All of these are optional:
+
+- Use `role-from: workflow-file` when the grant has one role for each
+  workflow file. Then remove `role`.
+- Put more than one key in `github-token` in place of two calls of the action,
+  or in place of token lines in `secrets`. Read the tokens from output
+  `tokens`.
+- Remove a `no_proxy` or `NO_PROXY` workaround for the Vault host. It is no
+  longer necessary.
+
+If a workflow reads the error text of the Vault step, check it against the new
+messages in [Failures](#failures).
+
+### Not proven in 1.2
+
+These cases have no live test yet:
+
+- A run on a CIv2 runner with the real proxy of that cluster. The proxy
+  correction was tested with a proxy fixture only.
+- `network-mode: userspace` on Exabox or CIv2 runner pods. It was tested on
+  GitHub-hosted runners only.
+- A login through a called reusable workflow (also with
+  `role-from: workflow-file`).
+
+If you use one of these cases, test the workflow on the target runner first,
+and tell OSPO the result.
 
 ### What is new in 1.1
 
@@ -276,8 +407,8 @@ alone with `workflow_files` binds both claims to the caller file, so Vault
 refuses a job in a called reusable workflow (claim `job_workflow_ref`). Ask
 OSPO to set up the grant for a reusable workflow.
 
-A login through a reusable workflow with `role-from: workflow-file` is not
-proven live yet.
+Not proven: a login through a called reusable workflow, with or without
+`role-from: workflow-file`. It has no live test yet.
 
 ## Proxy settings of the runner (release 1.2)
 
@@ -303,6 +434,12 @@ lower-case `no_proxy` on the step with the action:
 
 This value replaces the `no_proxy` of the runner for that step. If the runner
 needs other entries in it, add them to the value, separated by commas.
+
+With 1.2.0 this workaround is no longer necessary. You can remove it when you
+change the pin to `@vault-secrets-v1.2.0`.
+
+Not proven: a run on a CIv2 runner with the real proxy of that cluster. The
+proxy correction was tested with a proxy fixture only.
 
 ## Linux runner pods without TUN (release 1.2)
 
@@ -375,6 +512,9 @@ log in to OSPO Vault. The `userspace-live` and `fails-vault-denied-userspace`
 jobs do that on a GitHub-hosted runner with the test role, after an approval
 of the `vault-action-test` environment. Also test on the target runner.
 
+Not proven: `userspace` mode on Exabox or CIv2 runner pods. It was tested on
+GitHub-hosted runners only.
+
 ## Outputs
 
 | Output | Meaning |
@@ -431,9 +571,10 @@ JSON string or `fromJSON`. Do not print values anyway.
 
 ## Time limit
 
-The Vault login and the GitHub token last at most 15 minutes. Call the action
-just before the step that needs the values. For a longer job, call it again
-later in the job.
+The GitHub token stays valid at most 1 hour (GitHub limit). Vault normally
+revokes it after 15 minutes, when the Vault login ends. The action itself does
+not revoke the token. Call the action just before the step that needs the
+values. For a longer job, call it again later in the job.
 
 Each request of the Vault login (OIDC token, login) stops after 15 seconds.
 The OIDC token request is tried up to 3 times (about 50 seconds in the worst
@@ -472,12 +613,12 @@ on the tailnet and does not join again (`join-tailnet: auto`).
 
 ```yaml
       - id: vault
-        uses: tenstorrent/.github/actions/vault-secrets@vault-secrets-v1.1.0
+        uses: tenstorrent/.github/actions/vault-secrets@vault-secrets-v1.2.0
         with:
           github-token: lib-read
 
       - id: vault_kv
-        uses: tenstorrent/.github/actions/vault-secrets@vault-secrets-v1.1.0
+        uses: tenstorrent/.github/actions/vault-secrets@vault-secrets-v1.2.0
         with:
           role: deploy
           secrets: |
@@ -498,7 +639,7 @@ one job.
 | `refused on pull_request_target` | The workflow runs on `pull_request_target`. | Use another event. Vault never accepts this event. |
 | `Vault gave an empty value for <NAME>` | The value stored in Vault is an empty string. | Ask the owner of the secret to store it again. |
 | `Vault gave a token with a control character (for example a line break) for GitHub token set ...` | Release 1.2. Vault gave a token value with a line break or another control character. A GitHub token has none. The action does not print the value and does not use it. | Report it to OSPO. |
-| `Vault gave an empty value for github-token key <key>` | Release 1.2. The token step gave no token for one key of the list. This is not expected. | Report it to OSPO. |
+| `Vault gave an empty value for github-token` / `Vault gave an empty value for github-token key <key>` | The token step gave no token (for a list: for one key, release 1.2). This is not expected. | Report it to OSPO. |
 | `nothing to get` | `github-token` and `secrets` are both empty. | Set one or both. |
 | `input role has characters ...` / `input role '...' is not a role of <repo>` | `role` is not valid, or it is a role of another repository. | Use the short name of your workflow entry, or leave `role` empty for the default role. |
 | `This repository has no default Vault role` | `role` is empty, and every workflow entry in the grant has a name. | Set `role` to the name of your entry, for example `role: nightly`. |
@@ -512,6 +653,15 @@ one job.
 | `Vault did not answer the login within 15 seconds` | The action sent the login, and Vault did not answer in time. A stalled network connection. The action does not send the login again. | Run the job again. |
 | `the action could not reach Vault ... in 3 tries (<cause>, curl exit N). Vault did not get the login.` / `... for the read of GitHub token set ...` | Since release 1.2. The name lookup or the connection to Vault failed or timed out 3 times, or the Tailscale proxy could not connect to Vault. The cause is in the message. Vault did not get the request. | Run the job again. If it occurs again, read the "Join tailnet" and "Wait for Vault" step logs. |
 | `the connection to Vault ... broke after the action sent the login (curl exit N). Vault may have got the login.` / `... after the action sent the read of GitHub token set ...` | Since release 1.2. curl sent the request, then the connection broke (for example curl exit 52 or 56). Vault may have got the request. The action does not send it again. | Run the job again. |
+| `the action could not send the login to Vault ... (curl exit N)` / `the action could not send the read of GitHub token set ...` | curl failed for another reason. | Run the job again. If it occurs again, report it to OSPO. |
+| `GitHub gave an answer to the OIDC token request that is not one JSON document` / `GitHub gave an OIDC token in a form that the action does not expect` | Since release 1.2. The OIDC answer of GitHub is not in the expected form. The action does not use it and does not print it. | Run the job again. If it occurs again, report it to OSPO. |
+| `GitHub did not give the OIDC token in 3 tries ...` / `the action could not get the OIDC token from GitHub (curl exit N)` / `GitHub did not give an OIDC token (HTTP N)` | The OIDC request to GitHub failed. | Run the job again. For an HTTP error, check that the job has `id-token: write`. |
+| `Vault gave an answer to the login that is not one JSON document (HTTP 200)` / `Vault gave a token in a form that the action does not expect` | Since release 1.2. The login answer of Vault is not in the expected form. The action does not use it and does not print it. | Report it to OSPO. |
+| `Vault answered the login with role ... without a token` / `Vault answered the read of GitHub token set ... without a token` | Vault gave no token. This is not expected. | Report it to OSPO. |
+| `Vault gave an answer for GitHub token set ... that the action does not expect` | Since release 1.2. The answer is not one JSON document, or the token is not a string. The action does not use it. | Report it to OSPO. |
+| `Vault gave a token with characters that the action cannot put in output tokens, for GitHub token set ...` | Since release 1.2. A token of a list has characters that cannot go into the JSON of output `tokens`. | Report it to OSPO. |
+| `proxy URL '...' is not a loopback Tailscale proxy` | Since release 1.2. Internal check in `userspace` mode. The action does not send a token through another proxy. | Report it to OSPO. |
+| `internal error: ...` | A check inside the action failed. | Run the job again. If it occurs again, report it to OSPO. |
 | `input github-token is not a valid token name or path` | Bad characters in `github-token`. | Use the key of the token only, for example `lib-read`. |
 | `input github-token '...' is not a token of <repo>` / `entry '...' of input github-token is not a token of <repo>` | `github-token` (or one entry of the list) is the name of a token of another repository. A role gets only tokens of its own repository. | Use the key of a token in your grant. |
 | `entry N of input github-token is a Vault path. A list in github-token takes token keys only` | Release 1.2. A list in `github-token` has an entry with `/`. | Use the key. For a token that has no key in your grant, put its path in `secrets`. |
@@ -525,6 +675,7 @@ one job.
 | `input network-mode must be kernel or userspace` | Wrong value (release 1.2). | Use `kernel` or `userspace`, in lower case, or remove the input. |
 | `input network-mode userspace needs a Linux runner` | `userspace` on a macOS or Windows runner. | Remove `network-mode`. |
 | `input proxy-port must be a whole number from 1 to 65535` | Wrong value in `userspace` mode. | Use a free port, or remove the input to use 1055. |
+| Warning: `input proxy-port has no effect without network-mode: userspace` | Release 1.2. `proxy-port` is set to a value other than 1055 in `kernel` mode. The job continues. | Remove `proxy-port`, or set `network-mode: userspace`. |
 | `no Tailscale HTTP proxy answers on 127.0.0.1:<port>` | `userspace` mode without a join (`join-tailnet: false`, or `auto` on a runner already on the tailnet), and nothing listens on `proxy-port`. | See [Linux runner pods without TUN](#linux-runner-pods-without-tun-release-12). |
 | `vault-secrets userspace mode requires Node 24.5 or newer` (read step) | The Actions runner runs actions with an older Node. | Update the runner. |
 | `Vault ... is not reachable` | The runner is not on the tailnet, the join failed, the tag has no route to Vault, or the URL is wrong. | Read the "Join tailnet" step log. Use `join-tailnet: auto`. |
