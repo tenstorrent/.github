@@ -121,7 +121,9 @@ path with `/` also works, but do not write new workflows with them.
 Since release 1.2, `github-token` takes more than one key, one on each line (at
 most 10). Then output `token` is the token of the first key, and output
 `tokens` has all of them: `${{ fromJSON(steps.vault.outputs.tokens)['<key>'] }}`.
-Do not put a second token as a Vault path in `secrets`. A list takes keys only.
+Do not put a second token as a Vault path in `secrets`. Each entry of a list is
+a key or a full name `<org>--<repo>--<key>` of this repository. A list does not
+take Vault paths (values with `/`).
 If one key fails, the action fails and gives no token.
 
 ```yaml

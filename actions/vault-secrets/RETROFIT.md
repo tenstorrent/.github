@@ -151,7 +151,8 @@ repository, so the new step has no `role`.
 
 Use `github-token` with the keys: the action finds the mount of each key. Since
 1.2.0, `github-token` takes more than one key, one on each line (at most 10).
-A list takes keys only, not Vault paths. If one read fails, the action fails
+Each entry of a list is a key or a full token name `<org>--<repo>--<key>` of
+this repository. A list does not take Vault paths. If one read fails, the action fails
 and gives no token.
 
 ```yaml
