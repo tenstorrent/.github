@@ -29,6 +29,11 @@ Pin the action to its release tag. The current release is
 `vault-secrets-v1.2.0`. The section [Releases](#releases) tells why this is
 safe. Never pin a branch name such as `@main`.
 
+### 1. Get the values
+
+Add the action as one step. Give the step an `id`, so that later steps can
+name its outputs:
+
 ```yaml
       - id: vault
         uses: tenstorrent/.github/actions/vault-secrets@vault-secrets-v1.2.0
@@ -36,18 +41,47 @@ safe. Never pin a branch name such as `@main`.
           github-token: lib-read
           secrets: |
             kv/data/tenstorrent/example-app/upload api_key | UPLOAD_API_KEY
-
-      - name: Use the values
-        env:
-          GH_TOKEN: ${{ steps.vault.outputs.token }}
-          KEY: ${{ fromJSON(steps.vault.outputs.secrets).UPLOAD_API_KEY }}
-        run: ./upload.sh
 ```
 
-Give values to later steps through `env:`. Do not put
-`${{ steps.vault.outputs.* }}` in `run:` text.
+This step only gets the values. It puts them in its outputs. It does not set
+an environment variable, and no other step gets a value from it automatically.
 
-This example has no `role`, so the action uses the default role of the
+### 2. Give the values to each step that needs them
+
+Each step that uses a token or a secret must have its own `env:` section. In
+that section, you choose a variable name and set it to an output of the action
+step. The step then reads the value from that variable. A step without this
+`env:` section does not get the value.
+
+```yaml
+      - name: Upload the package   # your own step
+        env:
+          GH_TOKEN: ${{ steps.vault.outputs.token }}
+          UPLOAD_API_KEY: ${{ fromJSON(steps.vault.outputs.secrets).UPLOAD_API_KEY }}
+        run: ./upload.sh           # your own script; it reads GH_TOKEN and UPLOAD_API_KEY
+```
+
+`./upload.sh` is an example name for your own script. The action does not
+supply it. If a second step needs a value, add an `env:` section to that step
+too.
+
+> [!NOTE]
+> The action does not set environment variables for the job. This is
+> intentional.
+>
+> - **Transparency:** the workflow file shows which step gets which token or
+>   secret, and under which variable name. A reviewer does not have to read the
+>   code of the action to find this.
+> - **Security:** a value reaches only the steps that name it. Other steps of
+>   the job, and the actions and tools that they run, do not get it. A variable
+>   for the full job would give each token to all later steps.
+>
+> For the same reason, do not put values in job-level `env:`, and do not put
+> `${{ steps.vault.outputs.* }}` in `run:` text. Text in `run:` becomes part
+> of the script before the shell starts, so a value there can change the
+> command.
+
+The example in step 1 has no `role`, so the action uses the default role of the
 repository (`tenstorrent--example-app`). For a named workflow entry, set its
 short name, for example `role: nightly`.
 
@@ -67,13 +101,33 @@ line (commas or blanks between the keys also work):
           github-token: |
             lib-read
             repo-admin
+```
 
-      - name: Use the tokens
+The action step puts all tokens in output `tokens`. As with one token, each
+step that uses a token must have its own `env:` section. Give a step only the
+tokens that it needs:
+
+```yaml
+      - name: Read the library     # your own step; it gets one token
         env:
           GH_TOKEN: ${{ fromJSON(steps.vault.outputs.tokens)['lib-read'] }}
+        run: ./read-library.sh     # your own script; it reads GH_TOKEN
+
+      - name: Change the settings  # your own step; it gets the other token
+        env:
           ADMIN_TOKEN: ${{ fromJSON(steps.vault.outputs.tokens)['repo-admin'] }}
-        run: ./sync.sh
+        run: ./change-settings.sh  # your own script; it reads ADMIN_TOKEN
 ```
+
+The script names are examples for your own scripts. The action does not
+supply them.
+
+> [!NOTE]
+> The action does not set environment variables for the tokens of a list. You
+> give each token to a step in the `env:` section of that step, for the reasons
+> in [Usage](#usage): the workflow file shows where each token goes, and a
+> token with more access (here `repo-admin`) reaches only the step that needs
+> it.
 
 The workflow names the keys only. It does not name a Vault engine or a Vault
 path. The rules for a list (two or more entries):
