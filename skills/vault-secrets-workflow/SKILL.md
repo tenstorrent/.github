@@ -94,6 +94,19 @@ must name the output itself: in `with:` for an action input (as the checkout
 step above), or in its own `env:` section for a script. A step that does not
 name the output does not get the value. Write one `env:` section for each such
 step, and give a step only the values that it needs.
+The form depends on what the step runs:
+
+- A script file in any language (`run: ./my_script_name.py`,
+  `run: ./my_script_name.sh`): `env:` on the step. The script reads the
+  variable.
+- Commands in the workflow file (inline `run:`): `env:` on the step, and the
+  shell variable (`"$API_KEY"`) in the commands. Never the `${{ }}` expression
+  in the commands.
+- Another action (`uses:`): the input of that action in `with:`, for example
+  `token:` of `actions/checkout` or `github-token:` of `actions/github-script`.
+  Use `env:` only if the action reads an environment variable.
+
+The README of the action has one sample for each case.
 
 > [!NOTE]
 > The action does not set environment variables for the job. This is
@@ -137,6 +150,14 @@ action README.
 `github-token` takes the key of the token in the grant, not a Vault path. The
 action finds where Vault keeps it. A full name `<org>--<repo>--<key>` or a full
 path with `/` also works, but do not write new workflows with them.
+A key is the name of one token in the grant. Each key is a different token,
+with its own target repositories and permissions. The grant has more than one
+key when the tasks of the workflow need different access, for example one
+token that reads and one token that changes settings. The keys come from OSPO:
+the reply on the OSPO ticket lists them, and the grant file
+`grants/repos/<org>/<repo>.yaml` in `github-vault-iac` has them in the section
+`github_tokens:`. Do not invent a key. Use only the keys of the workflow entry
+(role) of this workflow.
 Since release 1.2, `github-token` takes more than one key, one on each line (at
 most 10). Then output `token` is the token of the first key, and output
 `tokens` has all of them: `${{ fromJSON(steps.vault.outputs.tokens)['<key>'] }}`.

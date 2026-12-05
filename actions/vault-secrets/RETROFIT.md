@@ -169,10 +169,23 @@ section does not get the value:
 > If the old workflow used `exportEnv: true` or job-level `env:` for a value,
 > do not keep that. Add an `env:` section to each step that reads the value.
 
+A step that gives the value to another action in `with:` (for example
+`token:` of `actions/checkout`) changes in the same way: only the expression
+changes. The README has one sample for each case (script file, inline
+commands, another action) in [Usage](README.md#usage).
+
 The old role `example-org--example-app` is the default role of the
 repository, so the new step has no `role`.
 
 ### Tokens on another mount
+
+A key is the name of one token in the Vault grant of the repository. Each key
+is a different token, with its own target repositories and permissions. A
+workflow has more than one key when its tasks need different access, for
+example one token that reads and one token that changes settings. Keep the
+keys that the old workflow reads: do not add or remove one. The section
+[More than one GitHub token](README.md#more-than-one-github-token-release-12)
+of the README tells how to find the keys of a repository.
 
 Use `github-token` with the keys: the action finds the mount of each key. Since
 1.2.0, `github-token` takes more than one key, one on each line (at most 10).

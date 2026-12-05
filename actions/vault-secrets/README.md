@@ -67,6 +67,69 @@ not supply it. The script reads the values from the variables `GH_TOKEN` and
 another language, for example `run: ./my_script_name.sh`. If a second step
 needs a value, add an `env:` section to that step too.
 
+How you give the value depends on what the step runs. There are three cases.
+
+**Case A: a script file, in any language.** This is the sample above. The
+`env:` section is the same for all languages. Only the way the script reads
+the variable is different:
+
+```yaml
+      - name: Run a Python script
+        env:
+          GH_TOKEN: ${{ steps.vault.outputs.token }}
+        run: ./my_script_name.py   # in the script: os.environ["GH_TOKEN"]
+
+      - name: Run a shell script
+        env:
+          GH_TOKEN: ${{ steps.vault.outputs.token }}
+        run: ./my_script_name.sh   # in the script: "$GH_TOKEN"
+
+      - name: Run a Node script
+        env:
+          GH_TOKEN: ${{ steps.vault.outputs.token }}
+        run: node my_script_name.js   # in the script: process.env.GH_TOKEN
+```
+
+**Case B: commands written in the workflow file (inline `run:`).** The `env:`
+section is the same. In the commands, use the shell variable (`$GH_TOKEN`).
+Do not write the `${{ }}` expression in the commands:
+
+```yaml
+      - name: Call the GitHub API
+        env:
+          GH_TOKEN: ${{ steps.vault.outputs.token }}
+        run: |
+          gh api repos/tenstorrent/example-lib --jq .full_name   # gh reads GH_TOKEN itself
+          curl -sS -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/tenstorrent/example-lib
+```
+
+**Case C: another action (`uses:`).** Most actions take the token as an input.
+Then the value goes in `with:`, not in `env:`. The documentation of each
+action gives the name of the input:
+
+```yaml
+      - name: Check out the other repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tenstorrent/example-lib
+          path: example-lib
+          token: ${{ steps.vault.outputs.token }}
+          persist-credentials: false
+
+      - name: Run a script with actions/github-script
+        uses: actions/github-script@<commit SHA> # pin a release commit
+        env:
+          UPLOAD_API_KEY: ${{ fromJSON(steps.vault.outputs.secrets).UPLOAD_API_KEY }}
+        with:
+          github-token: ${{ steps.vault.outputs.token }}   # the token is an input
+          script: |
+            const key = process.env.UPLOAD_API_KEY   // other values come from env:
+            const repo = await github.rest.repos.get({ owner: 'tenstorrent', repo: 'example-lib' })
+```
+
+Some actions read an environment variable and have no input for the token.
+For such an action, use `env:` on the step, as in case A.
+
 > [!NOTE]
 > The action does not set environment variables for the job. This is
 > intentional.
@@ -93,8 +156,45 @@ Vault path also still work. See [Inputs](#inputs).
 
 ### More than one GitHub token (release 1.2)
 
-Since release 1.2, `github-token` takes more than one key. Put one key on each
-line (commas or blanks between the keys also work):
+**What a key is.** A key is the name of one token in the Vault grant of your
+repository, for example `lib-read`. Each key is a different token. The grant
+sets, for each key, which repositories the token can reach and which
+permissions it has. The token from one key cannot do what the grant gives to
+another key.
+
+**Why a workflow has more than one key.** OSPO gives each token the smallest
+access that does its task. If the tasks of a workflow need different access,
+the grant has one key for each. Typical cases:
+
+- Different permissions: one key reads repositories (`lib-read`), another key
+  changes repository settings (`repo-admin`). Most steps get only the read
+  token.
+- Different target repositories: one key for repository A, another key for
+  repository B.
+- Different kinds of access: for example one key for repository contents and
+  one key for organization members.
+
+If all steps need the same access, the grant has one key, and you do not need
+a list.
+
+**How you know your keys.** You do not choose the keys. OSPO sets them up and
+gives you the names:
+
+- The reply on your OSPO ticket lists each token name (the key) and what it is
+  for.
+- The grant file of your repository in `github-vault-iac`
+  (`grants/repos/<org>/<repo>.yaml`) has the same data. The section
+  `github_tokens:` lists each key with a description, its repositories and
+  its permissions. Each workflow entry lists the keys that it can read.
+
+A workflow can read only the keys of its own workflow entry (its role). If a
+step needs access that no key gives, ask OSPO on a ticket. Do not use a token
+with more access in its place.
+
+Since release 1.2, `github-token` takes more than one key. Before 1.2, a
+workflow called the action one time for each token, or put the other tokens as
+Vault paths in `secrets`. Put one key on each line (commas or blanks between
+the keys also work):
 
 ```yaml
       - id: vault
