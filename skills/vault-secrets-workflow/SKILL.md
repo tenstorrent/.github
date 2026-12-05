@@ -67,7 +67,7 @@ jobs:
           persist-credentials: false
 
       - id: vault
-        uses: tenstorrent/.github/actions/vault-secrets@vault-secrets-v1.1.0
+        uses: tenstorrent/.github/actions/vault-secrets@vault-secrets-v1.2.0
         with:
           role: <role-short-name>
           github-token: <token-key>
@@ -82,14 +82,46 @@ jobs:
           path: other
           persist-credentials: false
 
-      - name: Use the secret
+      - name: Use the secret       # a step of the workflow
         env:
           API_KEY: ${{ fromJSON(steps.vault.outputs.secrets).API_KEY }}
-        run: ./other/tools/call-service.sh
+        run: ./my_script_name.py   # a script of the workflow; it reads API_KEY; the same form for a shell script or another language
 ```
 
+The step `vault` only gets the values and puts them in its outputs. It does
+not set an environment variable. Each later step that uses a token or a secret
+must name the output itself: in `with:` for an action input (as the checkout
+step above), or in its own `env:` section for a script. A step that does not
+name the output does not get the value. Write one `env:` section for each such
+step, and give a step only the values that it needs.
+The form depends on what the step runs:
+
+- A script file in any language (`run: ./my_script_name.py`,
+  `run: ./my_script_name.sh`): `env:` on the step. The script reads the
+  variable.
+- Commands in the workflow file (inline `run:`): `env:` on the step, and the
+  shell variable (`"$API_KEY"`) in the commands. Never the `${{ }}` expression
+  in the commands.
+- Another action (`uses:`): the input of that action in `with:`, for example
+  `token:` of `actions/checkout` or `github-token:` of `actions/github-script`.
+  Use `env:` only if the action reads an environment variable.
+
+The README of the action has one sample for each case.
+
+> [!NOTE]
+> The action does not set environment variables for the job. This is
+> intentional.
+>
+> - **Transparency:** the workflow file shows which step gets which token or
+>   secret, and under which variable name.
+> - **Security:** a value reaches only the steps that name it. Other steps of
+>   the job, and the actions and tools that they run, do not get it.
+>
+> Do not put a value in job-level `env:` or in `$GITHUB_ENV`, and do not put
+> `${{ steps.vault.outputs.* }}` in `run:` text.
+
 Pin the action by its release tag. The current release is
-`vault-secrets-v1.1.0`. Releases of this repository are immutable: a release
+`vault-secrets-v1.2.0`. Releases of this repository are immutable: a release
 tag cannot be moved or deleted. Never pin a branch such as `@main`. The section
 [Releases](../../actions/vault-secrets/README.md#releases) of the README gives
 the details. A workflow that already pins the commit of a release still works
@@ -104,15 +136,64 @@ example role `<org>--<repo>--create-repo` for `create-repo.yml`), you can use
 `role:`. The action uses the file that started the run. In a called reusable
 workflow, this is the caller file, and the login works only if OSPO made the
 grant of that role for the reusable workflow (not with `workflow_files`
-alone). See the action README.
+alone). A login through a called reusable workflow is not proven yet. See the
+action README.
+
+```yaml
+      - id: vault
+        uses: tenstorrent/.github/actions/vault-secrets@vault-secrets-v1.2.0
+        with:
+          role-from: workflow-file
+          github-token: <token-key>
+```
+
 `github-token` takes the key of the token in the grant, not a Vault path. The
 action finds where Vault keeps it. A full name `<org>--<repo>--<key>` or a full
 path with `/` also works, but do not write new workflows with them.
+A key is the name of one token in the grant. Each key is a different token,
+with its own target repositories and permissions. The grant has more than one
+key when the tasks of the workflow need different access, for example one
+token that reads and one token that changes settings. The keys come from OSPO:
+the reply on the OSPO ticket lists them, and the grant file
+`grants/repos/<org>/<repo>.yaml` in `github-vault-iac` has them in the section
+`github_tokens:`. Do not invent a key. Use only the keys of the workflow entry
+(role) of this workflow.
 Since release 1.2, `github-token` takes more than one key, one on each line (at
 most 10). Then output `token` is the token of the first key, and output
 `tokens` has all of them: `${{ fromJSON(steps.vault.outputs.tokens)['<key>'] }}`.
-Do not put a second token as a Vault path in `secrets`. A list takes keys only.
+Do not put a second token as a Vault path in `secrets`. Each entry of a list is
+a key or a full name `<org>--<repo>--<key>` of this repository. A list does not
+take Vault paths (values with `/`).
 If one key fails, the action fails and gives no token.
+
+```yaml
+      - id: vault
+        uses: tenstorrent/.github/actions/vault-secrets@vault-secrets-v1.2.0
+        with:
+          github-token: |
+            <token-key-1>
+            <token-key-2>
+```
+
+Each step that uses a token of the list gets it in its own `env:` section.
+Give a step only the tokens that it needs:
+
+```yaml
+      - name: <first step>         # a step of the workflow; it gets one token
+        env:
+          TOKEN_1: ${{ fromJSON(steps.vault.outputs.tokens)['<token-key-1>'] }}
+        run: ./my_script_name.py         # reads TOKEN_1
+
+      - name: <second step>        # a step of the workflow; it gets the other token
+        env:
+          TOKEN_2: ${{ fromJSON(steps.vault.outputs.tokens)['<token-key-2>'] }}
+        run: ./my_other_script_name.py   # reads TOKEN_2
+```
+
+Vault requests of the action do not use the proxy of the runner
+(`https_proxy` and the other proxy variables). Do not add `no_proxy` for the
+Vault host. The OIDC request to GitHub and the other steps of the job keep the
+proxy settings of the runner.
 
 ## 4. Which events can log in
 
@@ -141,13 +222,18 @@ The role in the grant decides. The claims of the run must match it.
    design. Then use `fromJSON(steps.<id>.outputs.secrets || '{}').<NAME>`.
 6. Use `persist-credentials: false` on checkout steps. Do not leave the token in
    `.git/config`.
-7. Call the action just before the step that needs the values. The login and
-   the token last at most 15 minutes.
+7. Call the action just before the step that needs the values. The GitHub
+   token stays valid at most 1 hour (GitHub limit). Vault normally revokes it
+   after 15 minutes, when the Vault login ends. The action itself does not
+   revoke the token.
 8. A job can call the action two times. Give each call its own `id`. The second
    call does not join the tailnet again.
 9. Do not set `join-tailnet`, `network-mode`, `proxy-port` or the Tailscale
    inputs unless OSPO or the runner owner asks. `network-mode: userspace`
-   (release 1.2) is only for Linux runner pods without TUN or NET_ADMIN.
+   (release 1.2) is only for Linux runner pods without TUN or NET_ADMIN. It
+   needs Node 24.5 or newer on the runner. Not proven: userspace mode on
+   Exabox or CIv2 runner pods, and a run on a CIv2 runner with the real proxy
+   of that cluster. Test on the target runner first.
 10. The action stops a Vault step that does not answer within 120 seconds
     (`vault-timeout-seconds`) and fails. Run the job again. The limit needs
     `pgrep` on the runner. GitHub-hosted Linux runners have it. Without `pgrep`,
@@ -176,6 +262,8 @@ The README lists every message in
 | `permission denied` on a token or `kv` path | Wrong name or path, or no access. | Failures |
 | `Vault ... is not reachable` | Runner not on the tailnet. | Failures |
 | `Vault did not answer within N seconds` | The Vault step took longer than the time limit. | Failures |
+| `the action could not reach Vault ... in 3 tries` | Network problem. Vault did not get the request. Run the job again. | Failures |
+| `input github-token has the token ... more than one time` / `entry N of input github-token is a Vault path` | Wrong token list. | Failures |
 | `input vault-url is not an OSPO Vault URL` | `vault-url` is set. Remove it. | Failures |
 
 For a role, claim or permission error, ask OSPO in the ticket. Do not change
