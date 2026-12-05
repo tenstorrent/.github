@@ -125,6 +125,12 @@ steps:
 
 ### After
 
+The change has two parts.
+
+Part 1. One step with the action replaces the three old steps (join, wait,
+`hashicorp/vault-action`). This step only gets the values and puts them in its
+outputs. It does not set an environment variable:
+
 ```yaml
 steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -136,13 +142,32 @@ steps:
       github-token: lib-read
       secrets: |
         kv/data/example-org/example-app/upload api_key | UPLOAD_API_KEY
+```
 
-  - name: Upload
+Part 2. Each step that uses a token or a secret keeps its own `env:` section.
+Change only the right side of each line to the new output. Keep the variable
+names, so the script of the step does not change. A step without this `env:`
+section does not get the value:
+
+```yaml
+  - name: Upload               # the step of the workflow, as before
     env:
       GH_TOKEN: ${{ steps.vault.outputs.token }}
       UPLOAD_API_KEY: ${{ fromJSON(steps.vault.outputs.secrets).UPLOAD_API_KEY }}
-    run: ./upload.sh
+    run: ./upload.sh           # the script of the workflow; it reads GH_TOKEN and UPLOAD_API_KEY
 ```
+
+> [!NOTE]
+> The action does not set environment variables for the job. This is
+> intentional.
+>
+> - **Transparency:** the workflow file shows which step gets which token or
+>   secret, and under which variable name.
+> - **Security:** a value reaches only the steps that name it. Other steps of
+>   the job, and the actions and tools that they run, do not get it.
+>
+> If the old workflow used `exportEnv: true` or job-level `env:` for a value,
+> do not keep that. Add an `env:` section to each step that reads the value.
 
 The old role `example-org--example-app` is the default role of the
 repository, so the new step has no `role`.
@@ -164,13 +189,29 @@ steps:
       github-token: |
         read-a
         read-b
+```
 
-  - name: Read both
+The action step puts all tokens in output `tokens`. Each step that uses a
+token must have its own `env:` section. Give a step only the tokens that it
+needs:
+
+```yaml
+  - name: Read repository A    # a step of the workflow; it gets one token
     env:
       TOKEN_A: ${{ fromJSON(steps.vault.outputs.tokens)['read-a'] }}
+    run: ./read-a.sh           # a script of the workflow; it reads TOKEN_A
+
+  - name: Read repository B    # a step of the workflow; it gets the other token
+    env:
       TOKEN_B: ${{ fromJSON(steps.vault.outputs.tokens)['read-b'] }}
-    run: ./read-both.sh
+    run: ./read-b.sh           # a script of the workflow; it reads TOKEN_B
 ```
+
+> [!NOTE]
+> The action does not set environment variables for the tokens of a list. You
+> give each token to a step in the `env:` section of that step. The workflow
+> file then shows where each token goes, and a token reaches only the step
+> that needs it.
 
 The old form with full paths in `secrets` still works. A token path with `/`
 is a full path. The action does not add `github/token/`.

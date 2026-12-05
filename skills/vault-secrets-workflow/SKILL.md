@@ -82,11 +82,30 @@ jobs:
           path: other
           persist-credentials: false
 
-      - name: Use the secret
+      - name: Use the secret       # a step of the workflow
         env:
           API_KEY: ${{ fromJSON(steps.vault.outputs.secrets).API_KEY }}
-        run: ./other/tools/call-service.sh
+        run: ./other/tools/call-service.sh   # a script of the workflow; it reads API_KEY
 ```
+
+The step `vault` only gets the values and puts them in its outputs. It does
+not set an environment variable. Each later step that uses a token or a secret
+must name the output itself: in `with:` for an action input (as the checkout
+step above), or in its own `env:` section for a script. A step that does not
+name the output does not get the value. Write one `env:` section for each such
+step, and give a step only the values that it needs.
+
+> [!NOTE]
+> The action does not set environment variables for the job. This is
+> intentional.
+>
+> - **Transparency:** the workflow file shows which step gets which token or
+>   secret, and under which variable name.
+> - **Security:** a value reaches only the steps that name it. Other steps of
+>   the job, and the actions and tools that they run, do not get it.
+>
+> Do not put a value in job-level `env:` or in `$GITHUB_ENV`, and do not put
+> `${{ steps.vault.outputs.* }}` in `run:` text.
 
 Pin the action by its release tag. The current release is
 `vault-secrets-v1.2.0`. Releases of this repository are immutable: a release
@@ -133,12 +152,21 @@ If one key fails, the action fails and gives no token.
           github-token: |
             <token-key-1>
             <token-key-2>
+```
 
-      - name: Use the tokens
+Each step that uses a token of the list gets it in its own `env:` section.
+Give a step only the tokens that it needs:
+
+```yaml
+      - name: <first step>         # a step of the workflow; it gets one token
         env:
           TOKEN_1: ${{ fromJSON(steps.vault.outputs.tokens)['<token-key-1>'] }}
+        run: <script that reads TOKEN_1>
+
+      - name: <second step>        # a step of the workflow; it gets the other token
+        env:
           TOKEN_2: ${{ fromJSON(steps.vault.outputs.tokens)['<token-key-2>'] }}
-        run: ./sync.sh
+        run: <script that reads TOKEN_2>
 ```
 
 Vault requests of the action do not use the proxy of the runner
