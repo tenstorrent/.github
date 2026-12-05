@@ -120,7 +120,7 @@ steps:
     env:
       GH_TOKEN: ${{ steps.vault.outputs.GH_TOKEN }}
       UPLOAD_API_KEY: ${{ steps.vault.outputs.UPLOAD_API_KEY }}
-    run: ./upload.sh
+    run: ./my_script_name.py
 ```
 
 ### After
@@ -154,7 +154,7 @@ section does not get the value:
     env:
       GH_TOKEN: ${{ steps.vault.outputs.token }}
       UPLOAD_API_KEY: ${{ fromJSON(steps.vault.outputs.secrets).UPLOAD_API_KEY }}
-    run: ./upload.sh           # the script of the workflow; it reads GH_TOKEN and UPLOAD_API_KEY
+    run: ./my_script_name.py   # the script of the workflow, not changed; the same form for a shell script or another language
 ```
 
 > [!NOTE]
@@ -199,12 +199,12 @@ needs:
   - name: Read repository A    # a step of the workflow; it gets one token
     env:
       TOKEN_A: ${{ fromJSON(steps.vault.outputs.tokens)['read-a'] }}
-    run: ./read-a.sh           # a script of the workflow; it reads TOKEN_A
+    run: ./my_script_name.py         # a script of the workflow; it reads TOKEN_A
 
   - name: Read repository B    # a step of the workflow; it gets the other token
     env:
       TOKEN_B: ${{ fromJSON(steps.vault.outputs.tokens)['read-b'] }}
-    run: ./read-b.sh           # a script of the workflow; it reads TOKEN_B
+    run: ./my_other_script_name.py   # a script of the workflow; it reads TOKEN_B
 ```
 
 > [!NOTE]

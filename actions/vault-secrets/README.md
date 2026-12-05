@@ -58,12 +58,14 @@ step. The step then reads the value from that variable. A step without this
         env:
           GH_TOKEN: ${{ steps.vault.outputs.token }}
           UPLOAD_API_KEY: ${{ fromJSON(steps.vault.outputs.secrets).UPLOAD_API_KEY }}
-        run: ./upload.sh           # your own script; it reads GH_TOKEN and UPLOAD_API_KEY
+        run: ./my_script_name.py  # your own script; the same form for a shell script or another language
 ```
 
-`./upload.sh` is an example name for your own script. The action does not
-supply it. If a second step needs a value, add an `env:` section to that step
-too.
+`./my_script_name.py` is an example name for your own script. The action does
+not supply it. The script reads the values from the variables `GH_TOKEN` and
+`UPLOAD_API_KEY`. The form is the same for a shell script or a script in
+another language, for example `run: ./my_script_name.sh`. If a second step
+needs a value, add an `env:` section to that step too.
 
 > [!NOTE]
 > The action does not set environment variables for the job. This is
@@ -111,16 +113,17 @@ tokens that it needs:
       - name: Read the library     # your own step; it gets one token
         env:
           GH_TOKEN: ${{ fromJSON(steps.vault.outputs.tokens)['lib-read'] }}
-        run: ./read-library.sh     # your own script; it reads GH_TOKEN
+        run: ./my_script_name.py  # your own script; the same form for a shell script or another language
 
       - name: Change the settings  # your own step; it gets the other token
         env:
           ADMIN_TOKEN: ${{ fromJSON(steps.vault.outputs.tokens)['repo-admin'] }}
-        run: ./change-settings.sh  # your own script; it reads ADMIN_TOKEN
+        run: ./my_other_script_name.py  # your own script; the same form for a shell script or another language
 ```
 
 The script names are examples for your own scripts. The action does not
-supply them.
+supply them. The first script reads `GH_TOKEN`, the second reads
+`ADMIN_TOKEN`.
 
 > [!NOTE]
 > The action does not set environment variables for the tokens of a list. You

@@ -85,7 +85,7 @@ jobs:
       - name: Use the secret       # a step of the workflow
         env:
           API_KEY: ${{ fromJSON(steps.vault.outputs.secrets).API_KEY }}
-        run: ./other/tools/call-service.sh   # a script of the workflow; it reads API_KEY
+        run: ./my_script_name.py   # a script of the workflow; it reads API_KEY; the same form for a shell script or another language
 ```
 
 The step `vault` only gets the values and puts them in its outputs. It does
@@ -161,12 +161,12 @@ Give a step only the tokens that it needs:
       - name: <first step>         # a step of the workflow; it gets one token
         env:
           TOKEN_1: ${{ fromJSON(steps.vault.outputs.tokens)['<token-key-1>'] }}
-        run: <script that reads TOKEN_1>
+        run: ./my_script_name.py         # reads TOKEN_1
 
       - name: <second step>        # a step of the workflow; it gets the other token
         env:
           TOKEN_2: ${{ fromJSON(steps.vault.outputs.tokens)['<token-key-2>'] }}
-        run: <script that reads TOKEN_2>
+        run: ./my_other_script_name.py   # reads TOKEN_2
 ```
 
 Vault requests of the action do not use the proxy of the runner
