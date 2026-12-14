@@ -1,0 +1,140 @@
+name: Test package-publish action
+
+# Tests actions/package-publish from this checkout (uses: ./actions/package-publish),
+# so a pull request tests its own code.
+#
+# All jobs here are offline: no Cycode sign-in, no OIDC token, no Cloudsmith
+# request, no secret. They run the scripts of the action with a fake curl and
+# a fake Cycode CLI, unpack real .deb and .rpm files, and run the action itself
+# in cases that stop in the pre-checks.
+#
+# The live test (a real scan and a real upload to the private Cloudsmith
+# repository 'example') is in the scratch repository
+# tenstorrent/scratch-package-publish (.github/workflows/publish-test.yml).
+# It needs the Cloudsmith OIDC setup and the Cycode secrets there.
+
+on:
+  pull_request:
+    paths:
+      - "actions/package-publish/**"
+      - "!actions/package-publish/**/*.md"
+      - ".github/workflows/package-publish-test.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: package-publish-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Runs the scripts directly. See the header of each test script.
+  offline:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # unpack-cases.sh builds a real .rpm with rpmbuild (Ubuntu package rpm,
+      # which also gives rpm2cpio).
+      - name: Tools for the unpack test
+        run: |
+          set -euo pipefail
+          if ! command -v rpmbuild >/dev/null || ! command -v rpm2cpio >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq rpm
+          fi
+          python3 --version
+          rpm --version
+          dpkg-deb --version | head -n 1
+      - run: bash actions/package-publish/test/static-cases.sh
+      - run: bash actions/package-publish/test/prepare-cases.sh
+      - run: bash actions/package-publish/test/unpack-cases.sh
+      - run: bash actions/package-publish/test/scan-cases.sh
+      - run: bash actions/package-publish/test/exchange-cases.sh
+      - run: bash actions/package-publish/test/publish-cases.sh
+      - name: shellcheck
+        run: shellcheck -x -P SCRIPTDIR actions/package-publish/*.sh actions/package-publish/test/*.sh
+
+  # Runs the action itself. Each case stops in the prepare step, before any
+  # network request. Checks the wiring of action.yml: outcome, output
+  # failed-step, and output published [].
+  stops-in-prepare:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: bad-distribution
+            deb-distributions: noble
+            client-id: dummy-id
+            client-secret: dummy-secret
+          - case: no-cycode-secret
+            deb-distributions: ubuntu/noble
+            client-id: dummy-id
+            client-secret: ""
+          - case: no-oidc-permission
+            deb-distributions: ubuntu/noble
+            client-id: dummy-id
+            client-secret: dummy-secret
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Make a file with the first bytes of a .deb
+        run: |
+          mkdir -p dist
+          printf '!<arch>\ndebian-binary   0           0     0     100644  4         `\n2.0\n' > dist/demo_1.0-1_all.deb
+      - id: pp
+        continue-on-error: true
+        uses: ./actions/package-publish
+        with:
+          files: dist/*.deb
+          repository: example
+          deb-distributions: ${{ matrix.deb-distributions }}
+          service-account: gha-package-publish-test
+          cycode-client-id: ${{ matrix.client-id }}
+          cycode-client-secret: ${{ matrix.client-secret }}
+      - name: Assert the result
+        env:
+          OUTCOME: ${{ steps.pp.outcome }}
+          EXPECT_OUTCOME: failure
+          FAILED_STEP: ${{ steps.pp.outputs.failed-step }}
+          EXPECT_STEP: prepare
+          PUBLISHED: ${{ steps.pp.outputs.published }}
+        run: bash actions/package-publish/test/assert-result.sh
+
+  # The action refuses runners that are not Linux, in the prepare step.
+  refuses-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pp
+        continue-on-error: true
+        uses: ./actions/package-publish
+        with:
+          files: dist/*.deb
+          scan-only: "true"
+          cycode-client-id: dummy-id
+          cycode-client-secret: dummy-secret
+      - name: Assert the result
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.pp.outcome }}
+          EXPECT_OUTCOME: failure
+          FAILED_STEP: ${{ steps.pp.outputs.failed-step }}
+          EXPECT_STEP: prepare
+          PUBLISHED: ${{ steps.pp.outputs.published }}
+        run: bash actions/package-publish/test/assert-result.sh

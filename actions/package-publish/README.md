@@ -1,0 +1,329 @@
+# package-publish
+
+Status: **not released, not proven live.** There is no release tag yet. See
+[What is proven](#what-is-proven-and-what-is-not).
+
+Scans Linux packages (`.deb`, `.rpm`) for secrets with the Cycode CLI. Only
+when every file passes, it publishes them to Cloudsmith. The action signs in
+to Cloudsmith with the job's GitHub OIDC token. No Cloudsmith key is stored in
+GitHub.
+
+The action does these steps, in this order:
+
+1. **prepare**: checks the runner (Linux only), the event and all inputs. It
+   finds the files, checks their names and first bytes, and copies each file
+   into a private work folder. It records the SHA-256 of each copy. No
+   network request.
+2. **install**: installs the Cycode CLI 3.28.3 into a new Python virtual
+   environment. Every wheel is pinned by SHA-256.
+3. **unpack**: unpacks each copy for the scan. The Cycode CLI does not open
+   archives.
+4. **scan**: runs one Cycode secret scan on all unpacked files. A finding, an
+   error, or a scan that the action cannot prove stops the action. Nothing
+   is published (fail closed).
+5. **exchange**: gets the job's OIDC token from GitHub and exchanges it at
+   Cloudsmith for a token of the service account (valid 2 hours).
+6. **publish**: uploads the scanned copies, checks them at Cloudsmith, makes
+   the packages, and waits until Cloudsmith has processed them.
+
+A last step removes the work folder, also after a failure.
+
+With `scan-only: true`, the action stops after step 4 and publishes nothing.
+
+## Usage
+
+```yaml
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write # for the Cloudsmith OIDC exchange
+    steps:
+      - uses: actions/checkout@<full commit SHA> # <version>
+        with:
+          persist-credentials: false
+      - run: make packages # writes build/*.deb and build/*.rpm
+
+      - id: publish
+        # No release yet. After the first release, pin the release tag,
+        # for example @package-publish-v1.0.0.
+        uses: tenstorrent/.github/actions/package-publish@<ref>
+        with:
+          files: |
+            build/*.deb
+            build/*.rpm
+          repository: main
+          deb-distributions: |
+            ubuntu/jammy
+            ubuntu/noble
+          rpm-distributions: el/10
+          service-account: <Cloudsmith service account slug>
+          cycode-client-id: ${{ secrets.CYCODE_CLIENT_ID }}
+          cycode-client-secret: ${{ secrets.CYCODE_CLIENT_SECRET }}
+
+      - name: Show what was published
+        env:
+          PUBLISHED: ${{ steps.publish.outputs.published }}
+        run: jq . <<<"$PUBLISHED"
+```
+
+Each `.deb` file goes to each entry of `deb-distributions`, and each `.rpm`
+file to each entry of `rpm-distributions`. In the sample, each `.deb` file
+makes two packages and each `.rpm` file makes one.
+
+Scan only (for example on pull requests, with no publish):
+
+```yaml
+      - uses: tenstorrent/.github/actions/package-publish@<ref>
+        with:
+          files: build/*.deb
+          scan-only: "true"
+          cycode-client-id: ${{ secrets.CYCODE_CLIENT_ID }}
+          cycode-client-secret: ${{ secrets.CYCODE_CLIENT_SECRET }}
+```
+
+A pull request from a fork gets no secrets, so the scan fails there. The
+action refuses `pull_request_target`.
+
+## Inputs
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `files` | (required) | Paths or glob patterns, one per line, relative to the workspace. `**` matches folders at any depth. Each file must end in `.deb` or `.rpm` and have only letters, digits and `. _ + ~ -` in its name. A pattern that matches no file is an error. At most 100 files. |
+| `repository` | | Slug of the Cloudsmith repository, for example `example`. Required unless `scan-only`. |
+| `deb-distributions` | | Distributions for every `.deb` file: `<distro>/<version>`, one per line or separated by commas. For example `ubuntu/jammy`, `ubuntu/noble`, `any-distro/any-version`. Required when there is a `.deb` file (not for `scan-only`). |
+| `rpm-distributions` | | As above, for every `.rpm` file. For example `el/10`, `fedora/41`, `fedora/42`, `any-distro/any-version`. |
+| `service-account` | | Slug of the Cloudsmith service account. Required unless `scan-only`. |
+| `cloudsmith-org` | `tenstorrent` | Slug of the Cloudsmith org (workspace). |
+| `oidc-audience` | `https://github.com/tenstorrent` | Audience (`aud`) of the OIDC token for Cloudsmith. |
+| `republish` | `false` | `true`: a package with the same name and version replaces the one in the repository. `false`: it fails as a duplicate. |
+| `scan-only` | `false` | `true`: scan and publish nothing. Needs no Cloudsmith input and no `id-token: write`. |
+| `sync-timeout-seconds` | `600` | Time (30 to 3600) to wait until Cloudsmith has processed all packages. |
+| `cycode-client-id` | | Client ID of the Cycode service account. Always required. |
+| `cycode-client-secret` | | Client secret of the Cycode service account. Required now (see below). |
+| `cycode-api-url` | `https://api.cycode.com` | `https://api.cycode.com` (US tenant) or `https://api.eu.cycode.com` (EU tenant). No other value. |
+
+Why two distribution inputs: the distribution names of the two formats are
+different (`ubuntu/noble` is for `.deb`, `el/10` is for `.rpm`). Two inputs
+let one call publish both formats, and each file goes only to the
+distributions of its format. The file names do not show the distribution, so
+the caller must name them.
+
+Cycode sign-in with OIDC: the Cycode CLI 3.28.3 can sign in with a client ID
+and an OIDC token (`CYCODE_ID_TOKEN`) instead of a client secret. A later
+release can add this with a new input. Then `cycode-client-secret` becomes
+optional, and calls that set it keep working. For this reason
+`cycode-client-secret` is not marked `required` in `action.yml`; the
+`prepare` step checks it.
+
+## Outputs
+
+| Output | Description |
+| --- | --- |
+| `published` | JSON list of the packages that Cloudsmith has processed. Each entry: `file`, `sha256`, `format`, `distribution`, `repository` (`<org>/<repository>`), `package` (Cloudsmith `slug_perm`), `url`. `[]` in scan-only mode and when nothing was published. Also set when the action fails after some packages were published. |
+| `failed-step` | `prepare`, `install`, `unpack`, `scan`, `exchange` or `publish`. Empty when the action succeeds. |
+
+The action sets no environment variable for the job and adds nothing to
+`PATH`.
+
+## Setup in Cloudsmith (admin)
+
+A Cloudsmith org Owner or Manager does this one time for each publishing
+workflow.
+
+1. **Service account.** Make a service account (Settings, Services). The
+   action does not use its API key: it gets a new token for each run.
+2. **Write on the repository.** Give the service account Write on the
+   target repository (Repository settings, Access Control). Write is enough
+   to upload. With `republish: true`, the repository setting for replacing
+   packages must also allow Write (in `main` and `testing` this is
+   `replace_packages: Write`).
+3. **OIDC provider.** Settings, Authentication, OpenID Connect
+   (`https://app.cloudsmith.com/<org>/settings/authentication/openid`):
+   - Provider URL: `https://token.actions.githubusercontent.com`
+   - Required claims: set claims that name the publishing workflow, not only
+     the org. Without claims, any GitHub workflow that knows the service
+     account slug gets a token. Recommended:
+     - `repository`: for example `tenstorrent/tt-metal`
+     - `job_workflow_ref`: for example
+       `tenstorrent/tt-metal/.github/workflows/release.yml@refs/heads/main`
+       (for a tag push, the ref part is the tag)
+     - `aud`: `https://github.com/tenstorrent` (or the value of `oidc-audience`)
+     - optional `ref` (for example `refs/heads/main`) or `environment`.
+     Check in Cloudsmith whether a claim value can be a pattern (for example
+     for many tags). This README does not assume it.
+   - Service accounts: the service account of step 1.
+
+When the exchange fails, the job summary shows the claim values of that run.
+Give them to the Cloudsmith admin.
+
+The test workflow in `tenstorrent/scratch-package-publish`
+(`.github/workflows/publish-test.yml`) publishes to the private repository
+`example` with the service account `gha-package-publish-test`. A run on
+`main` (push or manual run) has these claims:
+
+| Claim | Value |
+| --- | --- |
+| `iss` | `https://token.actions.githubusercontent.com` |
+| `aud` | `https://github.com/tenstorrent` |
+| `repository` | `tenstorrent/scratch-package-publish` |
+| `repository_owner` | `tenstorrent` |
+| `ref` | `refs/heads/main` |
+| `job_workflow_ref` | `tenstorrent/scratch-package-publish/.github/workflows/publish-test.yml@refs/heads/main` |
+
+## Setup in Cycode
+
+Make a Cycode service account with secret scanning, and store its client ID
+and client secret as secrets of the calling repository (for example
+`CYCODE_CLIENT_ID` and `CYCODE_CLIENT_SECRET`). For an EU tenant, set
+`cycode-api-url: https://api.eu.cycode.com`.
+
+## Runner requirements
+
+- Linux (GitHub-hosted `ubuntu-22.04` and `ubuntu-24.04`, or a Linux
+  self-hosted runner). Other systems fail in `prepare` with a clear message.
+- `python3` 3.10 or newer with `venv` (Ubuntu package `python3-venv`),
+  `jq`, and coreutils `timeout`.
+- For `.deb` files: `dpkg-deb`. For `.rpm` files: `rpm2cpio` and `rpm`
+  (Ubuntu package `rpm` gives both). For publishing: `curl`.
+- Network: `pypi.org` and `files.pythonhosted.org` (the pinned wheels), the
+  Cycode API and its upload storage, `api.cloudsmith.io` and
+  `upload.cloudsmith.io`, and the GitHub OIDC service. Proxy settings of the
+  job (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`) and CA settings
+  (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`) are passed to the
+  Cycode CLI. pip reads its own settings (for example `PIP_INDEX_URL`); the
+  hashes decide what it installs.
+- Disk: one copy of each package, plus the unpacked files up to 5 MB each.
+
+The action does not install system packages. If a tool is missing,
+`prepare` names it and the Ubuntu package that gives it.
+
+## The scan and its limits
+
+What the scan sees:
+
+| Format | Folder in the scan | Content |
+| --- | --- | --- |
+| `.deb` | `control/` | control files and install scripts (`dpkg-deb --ctrl-tarfile`) |
+| `.deb` | `data/` | files that the package installs (`dpkg-deb --fsys-tarfile`) |
+| `.rpm` | `payload/` | files that the package installs (`rpm2cpio`) |
+| `.rpm` | `rpm-scripts.txt` | install scripts and triggers (`rpm -qp --scripts --triggers`) |
+
+Limits. Read these before you trust a clean result:
+
+- **The Cycode CLI skips binary files.** A secret in a compiled program or
+  library is not found.
+- **The Cycode CLI skips files over 5,000,000 bytes.** The action does not
+  unpack such files, lists them in the log, and writes a warning.
+- The Cycode CLI skips some file types by name, for example images, `.css`,
+  `.lock` and `.pdf`. The Cycode tenant can also exclude paths.
+- Symbolic links, hard links, devices and FIFOs are not unpacked. The data
+  of a hard link is in its first copy, so it is scanned.
+- Files named `.gitignore` or `.cycodeignore`, and folders named `.git` or
+  `.cycode`, get the suffix `~package-publish`. Then a package cannot hide
+  its own files from the scan, and the content of these files is scanned.
+- The scan finds secrets only. It does not look for malware or
+  vulnerabilities.
+- **The Cycode CLI sends the content of the scanned files to Cycode.**
+
+Fail closed: the Cycode CLI exits with code 0 also for some errors (for
+example a wrong client secret, a time-out or an upload error). The action
+does not trust the exit code alone. The scan passes only when all of these
+are true: exit code 0, a scan result with an empty error list, no
+detection, and at least one scan ID. Anything else stops the action.
+
+The CLI runs with a clean environment (only `PATH`, the proxy and CA
+settings, a new empty `HOME`, and the Cycode values). A job variable such as
+`CYCODE_API_URL`, or a file in the home folder, cannot change the scan.
+A finding is listed by package, file and line, never with its value.
+
+## Tool pins
+
+- **Cycode CLI: pip with a hash lock.** `cycode-requirements.txt` pins
+  `cycode==3.28.3` and all its dependencies, each with its SHA-256. The
+  install uses `--require-hashes --no-deps --only-binary=:all:`: pip installs
+  exactly these wheels or fails, resolves nothing at run time, and builds no
+  source package. The wheel of `cycode` 3.28.3 has the SHA-256
+  `c7e04a98c53649b6a68a6b1bc229535ebab95ae3b707e550bb034755d9ff6a25`.
+  Why not the Docker image (`cycodehq/cycode_cli` by digest): the image
+  needs a Docker daemon in the job. Jobs that run in a container on
+  self-hosted runners often have none. The image also comes from Docker
+  Hub (pull limits), and it runs as another user, which cannot read all
+  unpacked files. pip needs only `python3` with `venv`.
+  The `pip` program that does the install comes from the runner's Python
+  (`ensurepip`); it is not pinned, but it cannot change what is installed.
+- **Cloudsmith: no CLI.** The action calls the Cloudsmith API with `curl`
+  and `jq`. These are on the runner. This removes a second Python tool and
+  its dependencies from the publish path. The requests are the same that
+  `cloudsmith push` sends: upload, check (`validate-upload`), create, and
+  status.
+
+## Failures
+
+| `failed-step` | Typical cause | Fix |
+| --- | --- | --- |
+| `prepare` | Not a Linux runner; event `pull_request_target`; an input is wrong; no file matches; a file is not a real `.deb`/`.rpm`; a tool is missing; no `id-token: write` | Read the error. It names the input or tool and the fix. |
+| `install` | No access to PyPI; no wheel for this Python version or CPU; a hash mismatch | Check the network to `pypi.org`. A hash mismatch means a changed file: report it to OSPO. |
+| `unpack` | A broken package; a name with `..` in the package | Check the build of the package. |
+| `scan` | A secret was found; wrong Cycode credentials or tenant (`auth_error`); Cycode not reachable; scan longer than 60 minutes | For a finding: remove the secret from the package and rotate it, or ask the Cycode admins about a false positive. For other errors: check the secrets and `cycode-api-url`, then run the job again. |
+| `exchange` | No OIDC provider in Cloudsmith; the claims do not match this run; the service account is not in the provider | Give the claim table from the job summary to the Cloudsmith admin. |
+| `publish` | No Write on the repository (403); wrong repository (404); a wrong distribution (refused at the check); a duplicate without `republish`; Cloudsmith did not process a package in time | Read the error. A failure in the upload or check publishes nothing. A failure after that can leave some packages: output `published` lists them. |
+
+## What is proven and what is not
+
+Proven (offline, in `.github/workflows/package-publish-test.yml` and on
+Ubuntu 22.04 and 24.04 containers):
+
+- Input checks, glob rules, the plan, and the copies with their SHA-256.
+- Unpack of real `.deb` files (`dpkg-deb --build`) and real `.rpm` files
+  (`rpmbuild`), with control files, payload and install scripts; and the
+  safety rules with crafted archives (links, `..`, FIFOs, ignore files,
+  large files).
+- The install of the pinned Cycode CLI 3.28.3 with `--require-hashes` on
+  Python 3.10 (Ubuntu 22.04, x86_64) and 3.12 (Ubuntu 24.04, x86_64 and
+  arm64).
+- The real Cycode CLI 3.28.3 with a wrong client secret exits 0 with an
+  `auth_error`; the scan step fails on it.
+- The scan decision with a fake CLI (clean, findings, soft-fail errors, no
+  output, no scan ID), the clean environment, and the mask of the secret.
+- The OIDC exchange and the publish requests with a fake `curl`: URLs,
+  bodies, headers, masks, the order (all checks before the first create),
+  and the outputs.
+
+Not proven yet:
+
+- A real Cycode scan with valid credentials, and a real finding.
+- The real Cloudsmith OIDC exchange: no OIDC provider exists in the
+  `tenstorrent` org yet.
+- The real upload to `upload.cloudsmith.io` with `Content-Sha256` and the
+  header `X-Api-Key: Bearer <OIDC token>`, `validate-upload`, the create
+  request and the status answers. These follow the Cloudsmith
+  documentation and the Cloudsmith CLI 1.32.3 source. (The CLI itself sends
+  an OIDC token as `Authorization: Bearer`. The Cloudsmith documentation
+  shows `X-Api-Key: Bearer`. The action uses the documented form.)
+- Whether a claim value in Cloudsmith can be a pattern.
+- A self-hosted runner, and a job that runs in a container.
+- Packages with very many files or very large files.
+
+The live test is `publish-test.yml` in `tenstorrent/scratch-package-publish`.
+It needs the Cloudsmith setup above and the Cycode secrets.
+
+## Maintaining
+
+- **Update the Cycode CLI:** change the version in the command in the
+  header of `cycode-requirements.txt` and in `install-cycode.sh`
+  (`CYCODE_VERSION`), make the file again with the command in its header,
+  and run the offline tests and a `scan-only` run. Read the release notes
+  for changes to the JSON output and exit codes.
+- **Tests:** `bash actions/package-publish/test/<name>-cases.sh` for
+  `static`, `prepare`, `unpack`, `scan`, `exchange` and `publish`. They need
+  Linux with bash 4 or newer, `python3`, `jq`, `dpkg-deb`, `rpmbuild` (Ubuntu
+  package `rpm`) and `ruby` (static checks).
+- **Releases:** tags `package-publish-vX.Y.Z`. There is no release yet.
