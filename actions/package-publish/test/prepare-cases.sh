@@ -2,7 +2,8 @@
 # shellcheck disable=SC2015,SC2016 # ok never fails; backticks are Markdown.
 # Test helper for .github/workflows/package-publish-test.yml. Not used by the action.
 # Runs prepare.sh directly, without GitHub. Checks:
-#   - the runner (Linux only), the event (pull_request_target refused) and
+#   - the runner (Linux only), the event (pull_request_target and
+#     workflow_run refused) and
 #     each input rule, each with its own message;
 #   - globs ('**'), no match, duplicate names, extensions, first bytes;
 #   - per-format distributions: each file to each distribution of its format;
@@ -116,6 +117,7 @@ expect_has "EU tenant" "cycode-app-url=https://app.eu.cycode.com"
 expect_fail "Windows runner" "runs only on Linux runners (this runner: Windows)" RUNNER_OS=Windows
 expect_fail "macOS runner" "runs only on Linux runners (this runner: macOS)" RUNNER_OS=macOS
 expect_fail "pull_request_target" "refuses the event pull_request_target" EVENT_NAME=pull_request_target
+expect_fail "workflow_run" "refuses the event workflow_run" EVENT_NAME=workflow_run
 expect_fail "no id-token" "Add 'permissions: id-token: write'" ACTIONS_ID_TOKEN_REQUEST_URL=
 
 # ── Inputs ─────────────────────────────────────────────────────────────────

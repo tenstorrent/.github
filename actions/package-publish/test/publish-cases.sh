@@ -10,6 +10,10 @@
 #   - a refused upload or check publishes nothing (no create request);
 #   - a package that Cloudsmith cannot process fails the step, and output
 #     published lists only the processed packages (also on failure);
+#   - a failed create stops more creates, but the packages made before it
+#     are still polled and listed in published;
+#   - a status answer 4xx (not 429) stops the wait at once; 429 is asked
+#     again;
 #   - a copy that changed after the scan is not uploaded;
 #   - every curl call starts with -q.
 set -euo pipefail
@@ -135,12 +139,24 @@ expect_has "no token" "no Cloudsmith token"
 # ── Failures after packages were made ──────────────────────────────────────
 run_publish FAKE_CREATE=e500
 expect_rc "create error" 1
-expect_has "create error" "Cloudsmith did not make the package tool_1.0-1_amd64.deb for ubuntu/jammy. Cloudsmith said: server error (HTTP 500). Cloudsmith had an error."
+expect_has "create error" "::error title=package-publish::Cloudsmith did not make the package tool_1.0-1_amd64.deb for ubuntu/jammy. Cloudsmith said: server error (HTTP 500). Cloudsmith had an error."
+expect_has "create error" "not all packages were published: 0 of 3 are published"
+[ "$(creates)" = 1 ] && ok || bad "create error: $(creates) create requests, expected 1"
+[ "$published" = "[]" ] && ok || bad "create error: published is '$published'"
+
+run_publish FAKE_CREATE=second-e500
+expect_rc "second create error" 1
+expect_has "second create error" "Cloudsmith did not make the package tool_1.0-1_amd64.deb for ubuntu/noble."
+expect_has "second create error" "Published tool_1.0-1_amd64.deb for ubuntu/jammy (tenstorrent/example, Pkg1)."
+expect_has "second create error" "not all packages were published: 1 of 3 are published"
+[ "$(creates)" = 2 ] && ok || bad "second create error: $(creates) create requests, expected 2"
+got="$(printf '%s' "$published" | jq -c '[.[].package]' 2>/dev/null || echo invalid)"
+[ "$got" = '["Pkg1"]' ] && ok || bad "second create error: published $got"
 
 run_publish FAKE_STATUS=second-fails
 expect_rc "sync failed" 1
 expect_has "sync failed" "Cloudsmith did not process tool_1.0-1_amd64.deb for ubuntu/noble (Pkg2): Failed / Duplicate package"
-expect_has "sync failed" "1 of 3 package(s) were not published"
+expect_has "sync failed" "not all packages were published: 2 of 3 are published"
 got="$(printf '%s' "$published" | jq -c '[.[].package]' 2>/dev/null || echo invalid)"
 [ "$got" = '["Pkg1","Pkg3"]' ] && ok || bad "sync failed: published $got"
 [[ "$(cat "$work/summary")" == *'| `tool_1.0-1_amd64.deb` | `ubuntu/noble` | [Pkg2]('*') | not processed |'* ]] && ok || bad "sync failed: summary row missing"
@@ -149,5 +165,15 @@ run_publish FAKE_STATUS=never PP_SYNC_TIMEOUT=1
 expect_rc "sync timeout" 1
 expect_has "sync timeout" "not processed within 1 s"
 [ "$published" = "[]" ] && ok || bad "sync timeout: published is '$published'"
+
+run_publish FAKE_STATUS=first-gone
+expect_rc "status 404" 1
+expect_has "status 404" "Cloudsmith refused the status request for tool_1.0-1_amd64.deb for ubuntu/jammy (Pkg1). Cloudsmith said: Not found. (HTTP 404)"
+[ "$(grep -c '/status/' "$work/argv" || true)" = 1 ] && ok || bad "status 404: the wait did not stop at once"
+[ "$published" = "[]" ] && ok || bad "status 404: published is '$published'"
+
+run_publish FAKE_STATUS=busy
+expect_rc "status 429" 0
+expect_has "status 429" "Published 3 package(s)"
 
 finish

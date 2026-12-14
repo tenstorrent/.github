@@ -65,6 +65,7 @@ argv="$(cat "$work/argv")"
 [[ "$argv" == *"&audience=https%3A%2F%2Fgithub.com%2Ftenstorrent"* ]] && ok || bad "ok: the OIDC request has no encoded audience"
 [[ "$argv" == *"-X POST --data-binary @- https://api.cloudsmith.io/openid/tenstorrent/"* ]] && ok || bad "ok: no POST to the openid endpoint"
 [ "$(grep -c 'api.cloudsmith.io/openid' "$work/argv")" = 1 ] && ok || bad "ok: more than one exchange request"
+! grep -q -- ' -D ' "$work/argv" && ok || bad "ok: a curl call writes a header file (-D)"
 body="$(head -n 1 "$work/body")"
 [ "$(printf '%s' "$body" | jq -c --arg j "$jwt" '. == {oidc_token: $j, service_slug: "gha-package-publish-test"}')" = true ] && ok || bad "ok: the exchange body is wrong"
 [[ "$(cat "$work/headers")" == *"Authorization: bearer $request_token"* ]] && ok || bad "ok: the request token is not in a header file"
@@ -108,7 +109,12 @@ expect_has "no connection" "could not send the OIDC exchange to https://api.clou
 
 run_exchange FAKE_EXCHANGE=notoken
 expect_rc "no token" 1
-expect_has "no token" "answered the exchange without a token"
+expect_has "no token" "answered the exchange without a token. Report this to OSPO. Cloudsmith said: ok (HTTP 200)."
+
+run_exchange FAKE_EXCHANGE=objtoken
+expect_rc "token not a string" 1
+expect_has "token not a string" "answered the exchange without a token. Report this to OSPO. Cloudsmith said: (no detail) (HTTP 200)."
+no_leak "token not a string"
 
 run_exchange FAKE_EXCHANGE=badtoken
 expect_rc "token with blank" 1

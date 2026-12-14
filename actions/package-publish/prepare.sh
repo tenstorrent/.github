@@ -34,8 +34,12 @@ DIST_RE='^[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}$'
 NAME_RE='^[A-Za-z0-9][A-Za-z0-9._+~-]{0,199}\.(deb|rpm)$'
 
 # ── 1. Event ───────────────────────────────────────────────────────────────
-[ "${EVENT_NAME:-}" != pull_request_target ] \
-  || fail "package-publish refuses the event pull_request_target: that event runs with secrets on code from a pull request. Publish from push, release, tag or workflow_dispatch runs."
+case "${EVENT_NAME:-}" in
+  pull_request_target)
+    fail "package-publish refuses the event pull_request_target: that event runs with secrets and can run code from a pull request. Publish from push (branch or tag), release or workflow_dispatch runs." ;;
+  workflow_run)
+    fail "package-publish refuses the event workflow_run: that event runs with secrets after another workflow, often one that a pull request (also from a fork) started, and its packages can come from that run. Publish from push (branch or tag), release or workflow_dispatch runs." ;;
+esac
 if [ -z "${RUNNER_TEMP:-}" ] || [ ! -d "$RUNNER_TEMP" ]; then
   fail "RUNNER_TEMP is not set or is not a folder. Run the action in a GitHub Actions job."
 fi

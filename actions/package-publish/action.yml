@@ -4,6 +4,7 @@ description: >-
   when every file passes, publishes them to Cloudsmith with the job's GitHub
   OIDC token (no stored Cloudsmith key). Fail closed: a finding, or a scan
   that cannot run, stops the action before any upload. Linux runners only.
+  Refuses the events pull_request_target and workflow_run.
   The job needs `permissions: id-token: write` (not for scan-only). See README.md.
 
 inputs:
@@ -96,9 +97,21 @@ outputs:
       JSON list of the packages that Cloudsmith has processed. Each entry has
       file, sha256, format, distribution, repository (`<org>/<repository>`),
       package (the Cloudsmith slug_perm) and url. `[]` in scan-only mode and
-      when nothing was published. Also set when the action fails after some
-      packages were published.
+      when nothing was published. Also set when the publish step fails: after
+      a failed create request, the action still waits for the packages made
+      before it, and lists those that Cloudsmith processed.
     value: ${{ steps.publish.outputs.published || '[]' }}
+  scan-status:
+    description: >-
+      Result of the secret scan: `clean`, `found` (secrets found) or `error`
+      (the scan did not run or its result cannot be proven). Empty when an
+      earlier step failed and the scan did not start.
+    value: ${{ steps.scan.outputs.status }}
+  scan-findings:
+    description: >-
+      Number of secrets that the scan found. `0` when the scan is clean or
+      had an error. Empty when the scan did not start.
+    value: ${{ steps.scan.outputs.findings }}
   failed-step:
     description: >-
       The step that stopped the action: `prepare`, `install`, `unpack`, `scan`,

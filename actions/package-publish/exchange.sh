@@ -94,15 +94,11 @@ claims_summary() {
 }
 
 # ── 3. Exchange at Cloudsmith ──────────────────────────────────────────────
-work="$(mktemp -d)"
-chmod 700 "$work"
-trap 'rm -rf "$work"' EXIT
 rc=0
 response="$(printf '%s' "$jwt" \
   | jq -Rc --arg service "$service" '{oidc_token: ., service_slug: $service}' \
   | curl -q -sS --connect-timeout 5 --max-time 30 \
     -w '\n%{http_code}' \
-    -D "$work/headers" \
     -H 'Content-Type: application/json' \
     -H 'Accept: application/json' \
     -X POST --data-binary @- \
@@ -114,8 +110,12 @@ response=""
 token=""
 if [ "$rc" -eq 0 ] && { [ "$code" = 200 ] || [ "$code" = 201 ]; }; then
   token="$(printf '%s' "$body" | jq -r '(.token // empty) | select(type == "string")' 2>/dev/null || true)"
-  [ -z "$token" ] || mask "$token"
-  body=""
+  if [ -n "$token" ]; then
+    mask "$token"
+    body=""
+  fi
+  # Without a token, the body stays for the error message below. It has
+  # no token in it (.token is missing or not a string).
 fi
 
 if [ "$rc" -ne 0 ]; then

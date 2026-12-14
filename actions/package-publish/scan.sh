@@ -16,6 +16,7 @@
 # Secrets: the client secret gets '::add-mask::' at once. It is only in the
 # environment of the CLI process, never in argv or in a file.
 #
+# Writes: outputs status (clean, found, error) and findings (count)
 # Reads:  WORK_DIR PP_CYCODE_CLIENT_ID PP_CYCODE_CLIENT_SECRET PP_CYCODE_API_URL
 #         PP_CYCODE_APP_URL GITHUB_ACTION_PATH GITHUB_STEP_SUMMARY
 #         and, for the CLI only: HTTPS_PROXY HTTP_PROXY NO_PROXY (and lower
@@ -26,6 +27,16 @@ set +x
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 SCAN_TIMEOUT_SECONDS=3600
+
+# Outputs status (clean, found or error) and findings (a count), written on
+# every exit. They stay "error" and 0 until the scan result says otherwise.
+scan_status=error
+scan_findings=0
+write_scan_outputs() {
+  set_output status "$scan_status"
+  set_output findings "$scan_findings"
+}
+trap write_scan_outputs EXIT
 
 client_secret="${PP_CYCODE_CLIENT_SECRET:-}"
 unset PP_CYCODE_CLIENT_SECRET
@@ -114,6 +125,11 @@ result="$WORK_DIR/scan-result.json"
 python3 -I "$here/scan-result.py" "$out" "$rc" "$scan_root" >"$result" \
   || fail "internal error: cannot read the output of the Cycode CLI."
 status="$(jq -r .status "$result")"
+case "$status" in
+  clean | found) scan_status="$status" ;;
+  *) scan_status=error ;;
+esac
+scan_findings="$(jq '.findings | length' "$result")"
 
 # ── 3. Report ──────────────────────────────────────────────────────────────
 jq -r '.report_urls[]' "$result" | while IFS= read -r u; do echo "Cycode report: $u"; done

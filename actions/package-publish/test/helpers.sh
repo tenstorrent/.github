@@ -105,6 +105,7 @@ case "$target" in
       ok) answer 200 "{\"token\":\"$FAKE_CS_TOKEN\"}" ;;
       created) answer 201 "{\"token\":\"$FAKE_CS_TOKEN\"}" ;;
       notoken) answer 200 '{"detail":"ok"}' ;;
+      objtoken) answer 200 "{\"token\":{\"value\":\"$FAKE_CS_TOKEN\"}}" ;;
       badtoken) answer 200 '{"token":"has space"}' ;;
       multiline) answer 200 "{\"token\":\"$FAKE_CS_TOKEN\\n::set-env name=EVIL::1\"}" ;;
       denied) answer 401 '{"detail":"Invalid ::error:: OIDC token\nsecond line"}' ;;
@@ -130,6 +131,7 @@ case "$target" in
     case "${FAKE_CREATE:-ok}" in
       ok) answer 201 "{\"slug_perm\":\"Pkg$n\",\"self_html_url\":\"https://cloudsmith.io/~o/repos/r/packages/detail/Pkg$n/\"}" ;;
       e500) answer 500 '{"detail":"server error"}' ;;
+      second-e500) if [ "$n" -ge 2 ]; then answer 500 '{"detail":"server error"}'; else answer 201 "{\"slug_perm\":\"Pkg$n\",\"self_html_url\":\"https://cloudsmith.io/~o/repos/r/packages/detail/Pkg$n/\"}"; fi ;;
     esac ;;
   https://api.cloudsmith.io/packages/*/status/)
     slug="${target%/status/}"; slug="${slug##*/}"
@@ -141,6 +143,8 @@ case "$target" in
         if [ "$slug" = Pkg2 ]; then answer 200 '{"is_sync_completed":false,"is_sync_failed":true,"status_str":"Failed","status_reason":"Duplicate package"}'
         else answer 200 '{"is_sync_completed":true,"is_sync_failed":false}'; fi ;;
       never) answer 200 '{"is_sync_completed":false,"is_sync_failed":false,"status_str":"Awaiting Sync"}' ;;
+      first-gone) if [ "$slug" = Pkg1 ]; then answer 404 '{"detail":"Not found."}'; else answer 200 '{"is_sync_completed":true,"is_sync_failed":false}'; fi ;;
+      busy) if [ "$n" -ge 2 ]; then answer 200 '{"is_sync_completed":true,"is_sync_failed":false}'; else answer 429 '{"detail":"slow down"}'; fi ;;
     esac ;;
   *) echo "fake curl: unexpected URL $target" >&2; exit 7 ;;
 esac

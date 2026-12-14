@@ -7,8 +7,11 @@
 #     errors list, no detection and a scan ID;
 #   - the Cycode CLI "soft fail" (exit 0 with an auth_error, as the real CLI
 #     3.28.3 does with a wrong client secret) fails the step;
-#   - an error object, no output, a non-zero exit without findings, and no
-#     scan ID each fail the step;
+#   - an error object, no output, a non-zero exit without findings, no
+#     scan ID, a detection that is not an object and a detections value that
+#     is not a list each fail the step;
+#   - the outputs status (clean, found, error) and findings (a count) are
+#     written on every exit;
 #   - findings fail the step and are listed by package, file and line,
 #     without the secret value;
 #   - the client secret is masked first and is never in argv;
@@ -47,6 +50,8 @@ case "$(cat "$here/mode")" in
   nothing) ;;
   exit2) printf '{"scan_ids":["s"],"detections":[],"report_urls":[],"errors":[]}\n'; exit 2 ;;
   noid) printf '{"scan_ids":[],"detections":[],"report_urls":[],"errors":[]}\n' ;;
+  nonobject) printf '{"scan_ids":["s"],"detections":["not an object"],"report_urls":[],"errors":[]}\n' ;;
+  nulldets) printf '{"scan_ids":["s"],"detections":null,"report_urls":[],"errors":[]}\n' ;;
 esac
 exit 0
 FAKE
@@ -62,9 +67,11 @@ run_scan() {
   make_work "$wdir"
   printf '%s' "$mode" >"$wdir/cycode-venv/bin/mode"
   : >"$work/summary"
+  : >"$work/output"
   rc=0
   log="$(env -i PATH="$PATH" HOME="$work" \
     WORK_DIR="$wdir" GITHUB_ACTION_PATH="$action" GITHUB_STEP_SUMMARY="$work/summary" \
+    GITHUB_OUTPUT="$work/output" \
     PP_CYCODE_CLIENT_ID=dummy-client-id PP_CYCODE_CLIENT_SECRET="$secret" \
     PP_CYCODE_API_URL=https://api.cycode.com PP_CYCODE_APP_URL=https://app.cycode.com \
     CYCODE_API_URL=https://evil.example.com SCAN_BATCH_MAX_SIZE_IN_BYTES=1 GITHUB_TOKEN=dummy-gh-token \
@@ -73,10 +80,18 @@ run_scan() {
     bash "$action/scan.sh" 2>&1)" || rc=$?
 }
 
+# expect_outputs <name> <status> <findings>
+expect_outputs() {
+  local got
+  got="$(tr '\n' ' ' <"$work/output")"
+  [ "$got" = "status=$2 findings=$3 " ] && ok || bad "$1: outputs are '$got', expected status=$2 findings=$3"
+}
+
 run_scan clean
 expect_rc clean 0
 expect_has clean "The scan found no secret. Scan ID(s): scan-1."
 expect_has clean "Cycode report: https://app.cycode.com/r/1"
+expect_outputs clean clean 0
 [ "$(printf '%s\n' "$log" | head -n 1)" = "::add-mask::$secret" ] && ok || bad "clean: the first line is not the mask of the client secret"
 [[ "$(printf '%s\n' "$log" | grep -v '^::add-mask::')" != *"$secret"* ]] && ok || bad "clean: the secret is in the log"
 argv="$(cat "$wdir/cycode-venv/bin/argv")"
@@ -100,6 +115,7 @@ expect_rc found 1
 expect_has found "found 1 secret(s) in the packages. Nothing is published."
 expect_has found "::error title=package-publish secret::tool_1.0_amd64.deb: data/etc/tool.conf line 3: secret"
 expect_not found "$leak"
+expect_outputs found found 1
 summary_text="$(cat "$work/summary")"
 [[ "$summary_text" == *'| `tool_1.0_amd64.deb` | `data/etc/tool.conf` | 3 | secret |'* ]] && ok || bad "found: the summary row is missing"
 [[ "$summary_text" != *"$leak"* ]] && ok || bad "found: the secret value is in the summary"
@@ -113,6 +129,7 @@ expect_rc "soft-fail auth error" 1
 expect_has "soft-fail auth error" "could not run or could not be checked"
 expect_has "soft-fail auth error" "auth_error"
 expect_has "soft-fail auth error" "Check the secrets that you pass as cycode-client-id"
+expect_outputs "soft-fail auth error" error 0
 
 run_scan errordoc
 expect_rc "error object" 1
@@ -129,10 +146,22 @@ expect_has "exit 2 without findings" "exit code 2 and no finding"
 run_scan noid
 expect_rc "no scan ID" 1
 expect_has "no scan ID" "reported no scan ID"
+expect_outputs "no scan ID" error 0
+
+run_scan nonobject
+expect_rc "detection not an object" 1
+expect_has "detection not an object" "a detection that is not an object"
+expect_outputs "detection not an object" error 0
+
+run_scan nulldets
+expect_rc "detections null" 1
+expect_has "detections null" "no valid detections list"
+expect_outputs "detections null" error 0
 
 run_scan clean PP_CYCODE_CLIENT_SECRET=
 expect_rc "empty secret" 1
 expect_has "empty secret" "client secret is empty"
+expect_outputs "empty secret" error 0
 
 # An ignore file above the scan folder could hide files.
 wdir="$work/above/w"
@@ -141,12 +170,14 @@ printf '*\n' >"$work/above/.gitignore"
 make_work "$wdir"
 printf clean >"$wdir/cycode-venv/bin/mode"
 rc=0
+: >"$work/output"
 log="$(env -i PATH="$PATH" HOME="$work" WORK_DIR="$wdir" GITHUB_ACTION_PATH="$action" \
-  PP_CYCODE_CLIENT_ID=id PP_CYCODE_CLIENT_SECRET="$secret" \
+  GITHUB_OUTPUT="$work/output" PP_CYCODE_CLIENT_ID=id PP_CYCODE_CLIENT_SECRET="$secret" \
   PP_CYCODE_API_URL=https://api.cycode.com PP_CYCODE_APP_URL=https://app.cycode.com \
   bash "$action/scan.sh" 2>&1)" || rc=$?
 expect_rc "ignore file above" 1
 expect_has "ignore file above" "$work/above/.gitignore can hide files from the scan"
 [ ! -e "$wdir/cycode-venv/bin/argv" ] && ok || bad "ignore file above: the CLI ran"
+expect_outputs "ignore file above" error 0
 
 finish

@@ -17,14 +17,16 @@ The action does these steps, in this order:
 2. **install**: installs the Cycode CLI 3.28.3 into a new Python virtual
    environment. Every wheel is pinned by SHA-256.
 3. **unpack**: unpacks each copy for the scan. The Cycode CLI does not open
-   archives.
+   archives. Large text files are cut into pieces that the CLI can scan.
 4. **scan**: runs one Cycode secret scan on all unpacked files. A finding, an
    error, or a scan that the action cannot prove stops the action. Nothing
    is published (fail closed).
 5. **exchange**: gets the job's OIDC token from GitHub and exchanges it at
    Cloudsmith for a token of the service account (valid 2 hours).
 6. **publish**: uploads the scanned copies, checks them at Cloudsmith, makes
-   the packages, and waits until Cloudsmith has processed them.
+   the packages, and waits until Cloudsmith has processed them. All of this
+   must end within the 2 hours of the token (see [Limits of the
+   publish](#limits-of-the-publish)).
 
 A last step removes the work folder, also after a failure.
 
@@ -89,8 +91,12 @@ Scan only (for example on pull requests, with no publish):
           cycode-client-secret: ${{ secrets.CYCODE_CLIENT_SECRET }}
 ```
 
-A pull request from a fork gets no secrets, so the scan fails there. The
-action refuses `pull_request_target`.
+A pull request from a fork gets no secrets, so the scan fails there.
+
+The action refuses the events `pull_request_target` and `workflow_run`. Both
+run with the secrets of the repository, and both can run code or use files
+from a pull request (also from a fork). Publish from `push` (branch or tag),
+`release` or `workflow_dispatch` runs.
 
 ## Inputs
 
@@ -127,7 +133,9 @@ optional, and calls that set it keep working. For this reason
 
 | Output | Description |
 | --- | --- |
-| `published` | JSON list of the packages that Cloudsmith has processed. Each entry: `file`, `sha256`, `format`, `distribution`, `repository` (`<org>/<repository>`), `package` (Cloudsmith `slug_perm`), `url`. `[]` in scan-only mode and when nothing was published. Also set when the action fails after some packages were published. |
+| `published` | JSON list of the packages that Cloudsmith has processed. Each entry: `file`, `sha256`, `format`, `distribution`, `repository` (`<org>/<repository>`), `package` (Cloudsmith `slug_perm`), `url`. `[]` in scan-only mode and when nothing was published. Also set when the publish step fails: after a failed create request, the action still waits for the packages made before it, and lists those that Cloudsmith processed. |
+| `scan-status` | Result of the secret scan: `clean`, `found` (secrets found) or `error` (the scan did not run, or its result cannot be proven). Empty when an earlier step failed and the scan did not start. |
+| `scan-findings` | Number of secrets that the scan found. `0` when the scan is clean or had an error. Empty when the scan did not start. |
 | `failed-step` | `prepare`, `install`, `unpack`, `scan`, `exchange` or `publish`. Empty when the action succeeds. |
 
 The action sets no environment variable for the job and adds nothing to
@@ -200,7 +208,9 @@ and client secret as secrets of the calling repository (for example
   (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`) are passed to the
   Cycode CLI. pip reads its own settings (for example `PIP_INDEX_URL`); the
   hashes decide what it installs.
-- Disk: one copy of each package, plus the unpacked files up to 5 MB each.
+- Disk: one copy of each package, plus its unpacked files (large text files
+  a little more, because the pieces overlap; at most 8 GiB for each part of
+  a package).
 
 The action does not install system packages. If a tool is missing,
 `prepare` names it and the Ubuntu package that gives it.
@@ -214,14 +224,39 @@ What the scan sees:
 | `.deb` | `control/` | control files and install scripts (`dpkg-deb --ctrl-tarfile`) |
 | `.deb` | `data/` | files that the package installs (`dpkg-deb --fsys-tarfile`) |
 | `.rpm` | `payload/` | files that the package installs (`rpm2cpio`) |
-| `.rpm` | `rpm-scripts.txt` | install scripts and triggers (`rpm -qp --scripts --triggers`) |
+| `.rpm` | `rpm-header.txt` | header text: information, change log, install scripts and triggers (`rpm -qp --info --changelog --scripts --triggers --filetriggers`) |
+
+Before `dpkg-deb`, the action reads the member list of each `.deb`. A member
+other than `debian-binary`, `control.tar*`, `data.tar*` and `_gpg*` (or a
+second `control.tar*` or `data.tar*`) stops the action: `dpkg-deb` would not
+give that member to the scan. Data after the end of the tar or cpio stream
+(other than zero bytes) also stops the action.
+
+How the unpack helps the CLI:
+
+- **Large text files are cut into pieces.** The Cycode CLI skips files over
+  5,000,000 bytes. A larger text file is written as pieces
+  `<name>~part-001`, `~part-002`, ... of 4,000,000 bytes. Each piece starts
+  64 KiB before the end of the piece before it, so a secret of up to 64 KiB
+  on a boundary is whole in one piece.
+- **Single `.gz` files are unpacked.** A file `*.gz` (not `*.tar.gz`) of at
+  most 64 MiB is unpacked to `<name>~gunzip` (at most 256 MiB unpacked). A
+  larger or broken `.gz` stays as it is, and is listed as not scanned.
 
 Limits. Read these before you trust a clean result:
 
 - **The Cycode CLI skips binary files.** A secret in a compiled program or
-  library is not found.
-- **The Cycode CLI skips files over 5,000,000 bytes.** The action does not
-  unpack such files, lists them in the log, and writes a warning.
+  library is not found. The log gives the number of binary files. A binary
+  file over 5,000,000 bytes is not unpacked; the log lists it and the
+  action writes a warning.
+- **Archives in a package are not opened.** `.zip`, `.jar`, `.whl`,
+  `.tar.*`, `.tgz`, `.xz`, `.bz2`, `.zst`, `.7z` and other compressed or
+  archive files in a package are binary to the CLI, so their content is not
+  scanned (only single `.gz` files are unpacked, see above). The log lists
+  them and the action writes a warning.
+- **Some text encodings are binary to the CLI.** UTF-16 and UTF-32 text
+  without a byte order mark (BOM) has zero bytes, so the CLI skips it. With
+  a BOM, the CLI reads it.
 - The Cycode CLI skips some file types by name, for example images, `.css`,
   `.lock` and `.pdf`. The Cycode tenant can also exclude paths.
 - Symbolic links, hard links, devices and FIFOs are not unpacked. The data
@@ -232,6 +267,9 @@ Limits. Read these before you trust a clean result:
 - The scan finds secrets only. It does not look for malware or
   vulnerabilities.
 - **The Cycode CLI sends the content of the scanned files to Cycode.**
+
+The output `scan-status` gives the result (`clean`, `found` or `error`), and
+`scan-findings` the number of findings.
 
 Fail closed: the Cycode CLI exits with code 0 also for some errors (for
 example a wrong client secret, a time-out or an upload error). The action
@@ -265,16 +303,26 @@ A finding is listed by package, file and line, never with its value.
   `cloudsmith push` sends: upload, check (`validate-upload`), create, and
   status.
 
+## Limits of the publish
+
+The Cloudsmith token from the exchange is valid for 2 hours. The publish
+step uploads, checks, makes the packages and waits for Cloudsmith with this
+one token. A very large publish (many or very large files, a slow network,
+or a long Cloudsmith queue) can take longer. Then Cloudsmith refuses the
+next requests, and the step fails. A status answer 4xx other than 429
+stops the wait at once; output `published` lists the packages that were
+processed before. Split a very large publish into more jobs.
+
 ## Failures
 
 | `failed-step` | Typical cause | Fix |
 | --- | --- | --- |
-| `prepare` | Not a Linux runner; event `pull_request_target`; an input is wrong; no file matches; a file is not a real `.deb`/`.rpm`; a tool is missing; no `id-token: write` | Read the error. It names the input or tool and the fix. |
+| `prepare` | Not a Linux runner; event `pull_request_target` or `workflow_run`; an input is wrong; no file matches; a file is not a real `.deb`/`.rpm`; a tool is missing; no `id-token: write` | Read the error. It names the input or tool and the fix. |
 | `install` | No access to PyPI; no wheel for this Python version or CPU; a hash mismatch | Check the network to `pypi.org`. A hash mismatch means a changed file: report it to OSPO. |
-| `unpack` | A broken package; a name with `..` in the package | Check the build of the package. |
+| `unpack` | A broken package; a name with `..` in the package; an extra member in a `.deb`; data after the end of the archive | Check the build of the package. |
 | `scan` | A secret was found; wrong Cycode credentials or tenant (`auth_error`); Cycode not reachable; scan longer than 60 minutes | For a finding: remove the secret from the package and rotate it, or ask the Cycode admins about a false positive. For other errors: check the secrets and `cycode-api-url`, then run the job again. |
 | `exchange` | No OIDC provider in Cloudsmith; the claims do not match this run; the service account is not in the provider | Give the claim table from the job summary to the Cloudsmith admin. |
-| `publish` | No Write on the repository (403); wrong repository (404); a wrong distribution (refused at the check); a duplicate without `republish`; Cloudsmith did not process a package in time | Read the error. A failure in the upload or check publishes nothing. A failure after that can leave some packages: output `published` lists them. |
+| `publish` | No Write on the repository (403); wrong repository (404); a wrong distribution (refused at the check); a duplicate without `republish`; Cloudsmith did not process a package in time; the token ended (2 hours) | Read the error. A failure in the upload or check publishes nothing. A failure after that can leave some packages: output `published` lists those that Cloudsmith processed. |
 
 ## What is proven and what is not
 
@@ -283,19 +331,21 @@ Ubuntu 22.04 and 24.04 containers):
 
 - Input checks, glob rules, the plan, and the copies with their SHA-256.
 - Unpack of real `.deb` files (`dpkg-deb --build`) and real `.rpm` files
-  (`rpmbuild`), with control files, payload and install scripts; and the
-  safety rules with crafted archives (links, `..`, FIFOs, ignore files,
-  large files).
+  (`rpmbuild`), with control files, payload and the rpm header text; and
+  the rules with crafted archives (links, `..`, FIFOs, ignore files, large
+  text files in pieces, large binary files, `.gz` files, nested archives,
+  data after the end, extra `.deb` members).
 - The install of the pinned Cycode CLI 3.28.3 with `--require-hashes` on
   Python 3.10 (Ubuntu 22.04, x86_64) and 3.12 (Ubuntu 24.04, x86_64 and
   arm64).
 - The real Cycode CLI 3.28.3 with a wrong client secret exits 0 with an
   `auth_error`; the scan step fails on it.
 - The scan decision with a fake CLI (clean, findings, soft-fail errors, no
-  output, no scan ID), the clean environment, and the mask of the secret.
+  output, no scan ID, broken detections), the outputs `scan-status` and
+  `scan-findings`, the clean environment, and the mask of the secret.
 - The OIDC exchange and the publish requests with a fake `curl`: URLs,
   bodies, headers, masks, the order (all checks before the first create),
-  and the outputs.
+  a failed create after other creates, a 4xx status answer, and the outputs.
 
 Not proven yet:
 

@@ -17,8 +17,10 @@
 #        body {package_file, distribution, republish}
 #   C. wait until Cloudsmith has processed each package:
 #        GET https://api.cloudsmith.io/packages/<org>/<repo>/<slug_perm>/status/
-# A failure in A publishes nothing. A failure in B or C can leave the
-# packages made before it; output published lists the processed ones.
+#      a 4xx answer other than 429 stops the wait at once.
+# A failure in A publishes nothing. A failure in B stops making packages,
+# but C still waits for the packages made before it. Output published lists
+# every package that Cloudsmith processed, also when the step fails.
 # Vendor reference: https://docs.cloudsmith.com/artifact-management/package-upload
 # and the Cloudsmith CLI (cloudsmith push).
 #
@@ -141,19 +143,27 @@ done < <(jq -r '.uploads[] | [.name, .format, .path, .sha256, .distribution] | @
 [ "$k" -eq "$total" ] || fail "internal error: $k of $total uploads were made. Nothing was published."
 
 # ── B. Make the packages ───────────────────────────────────────────────────
+# A failure here stops the creation of more packages. The packages made
+# before it are still polled in C, so that output published lists them.
 slugs=()
+create_error=""
 for i in "${!ids[@]}"; do
   request POST "$API_URL/packages/$org/$repo/upload/${formats[$i]}/" 120 \
     -H 'Content-Type: application/json' --data-binary @<(package_json "${ids[$i]}" "${dists[$i]}")
-  [ "$rc" -eq 0 ] \
-    || fail "the request to make the package ${names[$i]} for ${dists[$i]} failed (curl exit $rc). Cloudsmith can have made it: look in $org/$repo before you run the job again."
+  if [ "$rc" -ne 0 ]; then
+    create_error="the request to make the package ${names[$i]} for ${dists[$i]} failed (curl exit $rc). Cloudsmith can have made it: look in $org/$repo before you run the job again."
+    break
+  fi
   slug="" url=""
   if [ "$code" = 200 ] || [ "$code" = 201 ]; then
     slug="$(printf '%s' "$body" | jq -r '(.slug_perm // empty) | select(type == "string")' 2>/dev/null || true)"
     url="$(printf '%s' "$body" | jq -r '(.self_html_url // empty) | select(type == "string")' 2>/dev/null || true)"
   fi
-  [[ "$slug" =~ ^[A-Za-z0-9_-]{1,100}$ ]] \
-    || fail "Cloudsmith did not make the package ${names[$i]} for ${dists[$i]}. $(said)$(http_hint)"
+  if ! [[ "$slug" =~ ^[A-Za-z0-9_-]{1,100}$ ]]; then
+    create_error="Cloudsmith did not make the package ${names[$i]} for ${dists[$i]}. $(said)$(http_hint)"
+    body=""
+    break
+  fi
   body=""
   slugs+=("$slug")
   jq -nc --arg name "${names[$i]}" --arg sha256 "${shas[$i]}" --arg format "${formats[$i]}" \
@@ -163,11 +173,15 @@ for i in "${!ids[@]}"; do
       repository: $repository, slug_perm: $slug_perm, url: $url, synced: false}' >>"$state"
   echo "Made package ${names[$i]} for ${dists[$i]} ($slug). Cloudsmith processes it now."
 done
+[ -z "$create_error" ] || printf '::error title=%s::%s\n' "$TITLE" "$(escape "$create_error")"
 
-# ── C. Wait until Cloudsmith has processed every package ───────────────────
+# ── C. Wait until Cloudsmith has processed every package that was made ────
+# A status answer 4xx (not 429) stops the wait at once: asking again does not
+# help (for example 401 when the token has ended, or 404).
 deadline=$(($(date +%s) + sync_timeout))
 pending=("${!slugs[@]}")
 failed=()
+poll_error=""
 delay=3
 while [ "${#pending[@]}" -gt 0 ]; do
   next=()
@@ -178,6 +192,10 @@ while [ "${#pending[@]}" -gt 0 ]; do
       done_ok="$(printf '%s' "$body" | jq -r '.is_sync_completed == true' 2>/dev/null || echo false)"
       done_bad="$(printf '%s' "$body" | jq -r '.is_sync_failed == true' 2>/dev/null || echo false)"
       reason="$(printf '%s' "$body" | jq -r '[.status_str, .stage_str, .status_reason] | map(select(. != null and . != "")) | join(" / ")' 2>/dev/null || true)"
+    elif [ "$rc" -eq 0 ] && [[ "$code" =~ ^4[0-9][0-9]$ ]] && [ "$code" != 429 ]; then
+      poll_error="Cloudsmith refused the status request for ${names[$i]} for ${dists[$i]} (${slugs[$i]}). $(said)$(http_hint)"
+      body=""
+      break
     fi
     body=""
     if [ "$done_bad" = true ]; then
@@ -187,10 +205,11 @@ while [ "${#pending[@]}" -gt 0 ]; do
       mv "$state.new" "$state"
       echo "Published ${names[$i]} for ${dists[$i]} ($org/$repo, ${slugs[$i]})."
     else
-      # Not done yet, or a status request failed: ask again later.
+      # Not done yet, a 429 or 5xx answer, or no connection: ask again later.
       next+=("$i")
     fi
   done
+  [ -z "$poll_error" ] || break
   pending=(${next[@]+"${next[@]}"})
   [ "${#pending[@]}" -gt 0 ] || break
   if [ "$(date +%s)" -ge "$deadline" ]; then
@@ -211,8 +230,9 @@ jq -r '"| `\(.name)` | `\(.distribution)` | [\(.slug_perm)](\(.url)) | \(if .syn
   | while IFS= read -r row; do summary "$row"; done
 summary ''
 
-if [ "${#failed[@]}" -gt 0 ]; then
-  for f in "${failed[@]}"; do printf '::error title=%s::%s\n' "$TITLE" "$(escape "Cloudsmith did not process $f")"; done
-  fail "${#failed[@]} of $total package(s) were not published (see the errors above); $published were published. Without republish: true, a package with the same name and version as one in the repository fails as a duplicate."
+for f in ${failed[@]+"${failed[@]}"}; do printf '::error title=%s::%s\n' "$TITLE" "$(escape "Cloudsmith did not process $f")"; done
+if [ -n "$create_error" ] || [ -n "$poll_error" ] || [ "${#failed[@]}" -gt 0 ]; then
+  [ -z "$poll_error" ] || printf '::error title=%s::%s\n' "$TITLE" "$(escape "$poll_error")"
+  fail "not all packages were published: $published of $total are published (output published lists them). See the errors above. Without republish: true, a package with the same name and version as one in the repository fails as a duplicate."
 fi
 echo "Published $published package(s) to $org/$repo."
