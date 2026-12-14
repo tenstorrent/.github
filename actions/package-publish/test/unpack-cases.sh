@@ -6,27 +6,35 @@
 #     FIFOs and devices are not; a link cannot make a later file go outside;
 #   - '..' stops the unpack (exit 3); a leading '/' is removed;
 #   - .gitignore, .cycodeignore, .git and .cycode get a suffix;
-#   - a text file over 5,000,000 bytes is written as pieces with an overlap
-#     (a marker on a piece boundary is whole in one piece, and the pieces
-#     give the full file); a binary file over 5,000,000 bytes is not written
-#     and is listed; binary files are counted;
+#   - a text file over 5,000,000 bytes is written as pieces with an overlap,
+#     cut between characters (a marker on a piece boundary is whole in one
+#     piece, each piece is valid UTF-8, and the pieces give the full file);
+#     a binary file over 5,000,000 bytes is not written and is listed;
+#     binary files are counted; a piece or .gz output that is binary is
+#     listed as not scanned;
+#   - text that is not UTF-8 (Latin-1, UTF-16 with a BOM) is written as
+#     UTF-8; valid UTF-8 stays the same;
+#   - the 8 GiB limit counts all bytes read and unpacked (tested with a
+#     lower limit);
 #   - a single .gz file is unpacked; a broken or too large .gz and other
 #     archives are written as they are and listed;
 #   - a broken or cut stream, a wrong cpio magic, and data after the end of
 #     a tar or cpio stream stop the unpack;
 #   - the .deb member check: only debian-binary, control.tar*, data.tar*,
-#     _gpg*, each of the first three one time.
+#     _gpg*, each of the first three one time; _gpg* members are written;
+#   - the rpm header text is written as UTF-8.
 # Checks of prepare.sh + unpack.sh with a real .deb (dpkg-deb --build) and a
 # real .rpm (rpmbuild): control files, install scripts, data, payload, rpm
 # header text; a copy that changed after the prepare step stops the unpack;
-# a .deb with an extra ar member stops the unpack.
-# Needs python3, dpkg-deb, rpmbuild, rpm2cpio, rpm and jq (the test workflow
+# a .deb with an extra ar member stops the unpack; the _gpg* member of a
+# signed .deb is scanned.
+# Needs python3, dpkg-deb, rpmbuild, rpm2cpio, rpm, jq and iconv (the test workflow
 # installs rpm).
 set -euo pipefail
 # shellcheck source=helpers.sh
 source "$(dirname "${BASH_SOURCE[0]}")/helpers.sh"
 
-for t in python3 dpkg-deb rpmbuild rpm2cpio rpm jq; do
+for t in python3 dpkg-deb rpmbuild rpm2cpio rpm jq iconv; do
   command -v "$t" >/dev/null 2>&1 || { echo "FAIL: this test needs '$t'"; exit 1; }
 done
 unpack_py="$action/unpack.py"
@@ -35,7 +43,7 @@ mkdir -p "$outside"
 
 # ── Crafted streams ────────────────────────────────────────────────────────
 python3 -I - "$work" "$outside" <<'PY'
-import gzip, io, os, sys, tarfile
+import codecs, gzip, io, os, sys, tarfile
 work, outside = sys.argv[1], sys.argv[2]
 
 def tar(path, members):
@@ -86,19 +94,40 @@ with open(os.path.join(work, "zeros.tar"), "wb") as f:
 
 # Text of 9,500,000 bytes with a marker over the first piece boundary
 # (4,000,000) and one at the end.
-text = bytearray()
-n = 0
-while len(text) < 9_500_000:
-    text += b"line %08d of the large text file\n" % n
-    n += 1
-text = text[:9_500_000]
-marker = b"BOUNDARY-MARKER-0123456789"
+# The first cut (4,000,000) is inside the 3-byte character of the marker.
+def lines(size, form):
+    out = bytearray()
+    n = 0
+    while len(out) < size:
+        out += form % n
+        n += 1
+    return out[:size]
+text = lines(9_500_000, "line %08d of the large text, Größe €\n".encode())
+marker = "BOUNDARY-€€€€-MARKER".encode()
 text[3_999_990:3_999_990 + len(marker)] = marker
 text[-len(marker):] = marker.lower()
-open(os.path.join(work, "big.txt"), "wb").write(bytes(text))
+text = bytes(text)
+text.decode("utf-8")
+assert (text[4_000_000] & 0xC0) == 0x80
+open(os.path.join(work, "big.txt"), "wb").write(text)
+latin1 = bytes(lines(6_000_000, b"caf\xe9 line %08d \xa9 J\xfcrgen\n"))
+open(os.path.join(work, "big-latin1.txt"), "wb").write(latin1)
+nul = lines(6_000_000, b"line %08d before and after zero bytes\n")
+nul[3_934_000:3_936_000] = b"\x00" * 2000
+inner = io.BytesIO()
+with tarfile.open(fileobj=inner, mode="w") as t:
+    info = tarfile.TarInfo("inner.txt")
+    info.size = 6
+    t.addfile(info, io.BytesIO(b"inner\n"))
 two_members = gzip.compress(b"first gz member\n") + gzip.compress(b"GZ-MARKER-0123 in the second member\n")
 tar(os.path.join(work, "nested.tar"), [
-    ("./doc/big.txt", "file", bytes(text)),
+    ("./doc/big.txt", "file", text),
+    ("./doc/big-latin1.txt", "file", latin1),
+    ("./doc/nul.txt", "file", bytes(nul)),
+    ("./doc/inner.gz", "file", gzip.compress(inner.getvalue())),
+    ("./doc/latin1.txt", "file", b"Copyright \xa9 2026 J\xfcrgen M\xfcller LATIN1-MARKER\n"),
+    ("./doc/utf16.txt", "file", codecs.BOM_UTF16_LE + "UTF16-MARKER Größe\n".encode("utf-16-le")),
+    ("./doc/plain.txt", "file", "plain UTF-8 Größe €\n".encode()),
     ("./doc/changes.txt.gz", "file", two_members),
     ("./doc/broken.gz", "file", b"\x1f\x8b\x08\x00broken"),
     ("./doc/bomb.gz", "file", gzip.compress(b"\x00" * (257 * 1024 * 1024), 9)),
@@ -131,6 +160,12 @@ open(os.path.join(work, "twodata.ar"), "wb").write(ar(ok_members + [(b"data.tar.
 open(os.path.join(work, "nodata.ar"), "wb").write(ar(ok_members[:2]))
 open(os.path.join(work, "cut.ar"), "wb").write(ar(ok_members)[:-3])
 open(os.path.join(work, "junk.ar"), "wb").write(ar(ok_members) + b"junk")
+
+# For the byte limit (run with a lower limit): 6 MB of binary data that is
+# not written, and a small .gz that unpacks to 4 MB.
+tar(os.path.join(work, "capbin.tar"), [("./big.bin", "file", b"\x00" * 6_000_000)])
+tar(os.path.join(work, "capgz.tar"), [("./big.txt.gz", "file", gzip.compress(b"a" * 4_000_000))])
+open(os.path.join(work, "header-latin1.txt"), "wb").write(b"Name        : demo\n* Mon Dec 14 2026 J\xfcrgen - 1.0-1\n- caf\xe9 HEADER-MARKER\n")
 
 def newc(entries):
     out = b""
@@ -196,36 +231,96 @@ expect_has "tar with a broken second header" "data after its end mark"
 d="$work/t7"
 unpack tar "$work/nested.tar" "$d"
 expect_rc "tar nested" 0
-python3 -I - "$d" "$work/big.txt" >"$work/pieces.txt" 2>&1 <<'PY' || true
+# pieces <name> <original as UTF-8>: checks the pieces of doc/<name>.
+pieces() {
+  python3 -I - "$d" "$1" "$2" 2>&1 <<'PY' || true
 import glob, os, sys
-d, original = sys.argv[1], open(sys.argv[2], "rb").read()
-names = sorted(glob.glob(os.path.join(d, "doc", "big.txt~part-*")))
+d, name, original = sys.argv[1], sys.argv[2], open(sys.argv[3], "rb").read()
+names = sorted(glob.glob(os.path.join(d, "doc", name + "~part-*")))
 pieces = [open(n, "rb").read() for n in names]
 print("count", len(pieces))
-print("max-size-ok", all(len(p) <= 4_000_000 for p in pieces))
-print("marker-whole", any(b"BOUNDARY-MARKER-0123456789" in p for p in pieces))
-print("end-marker", b"boundary-marker-0123456789" in pieces[-1])
-joined = pieces[0] + b"".join(p[65_536:] for p in pieces[1:])
-print("full", joined == original)
-print("original-absent", not os.path.exists(os.path.join(d, "doc", "big.txt")))
+print("size", all(len(p) <= 4_000_000 for p in pieces))
+utf8 = True
+for p in pieces:
+    try:
+        p.decode("utf-8")
+    except UnicodeDecodeError:
+        utf8 = False
+print("utf8", utf8)
+# Each piece is a part of the original; each starts at least 65,536 bytes
+# before the end of the one before it; together they give all of it.
+end, full = 0, bool(pieces)
+for i, p in enumerate(pieces):
+    at = original.find(p, max(0, end - 65_536 - 8))
+    if (i == 0 and at != 0) or (i > 0 and not (0 <= at <= end - 65_536)):
+        full = False
+    end = at + len(p)
+print("full", full and end == len(original))
+print("original-absent", not os.path.exists(os.path.join(d, "doc", name)))
 PY
-[ "$(cat "$work/pieces.txt")" = $'count 3\nmax-size-ok True\nmarker-whole True\nend-marker True\nfull True\noriginal-absent True' ] \
-  && ok || bad "tar nested: large text pieces: $(tr '\n' ' ' <"$work/pieces.txt")"
+}
+got="$(pieces big.txt "$work/big.txt")"
+[ "$got" = $'count 3\nsize True\nutf8 True\nfull True\noriginal-absent True' ] \
+  && ok || bad "tar nested: large text pieces: $(tr '\n' ' ' <<<"$got")"
+grep -q "BOUNDARY-€€€€-MARKER" "$d/doc/big.txt~part-002" && ok || bad "tar nested: the marker over the first cut is not whole in piece 2"
+grep -q "boundary-€€€€-marker" "$d/doc/big.txt~part-003" && ok || bad "tar nested: the end marker is not in piece 3"
+iconv -f latin1 -t utf-8 "$work/big-latin1.txt" >"$work/big-latin1.utf8"
+got="$(pieces big-latin1.txt "$work/big-latin1.utf8")"
+[ "$got" = $'count 2\nsize True\nutf8 True\nfull True\noriginal-absent True' ] \
+  && ok || bad "tar nested: Latin-1 large text pieces: $(tr '\n' ' ' <<<"$got")"
+grep -q "LATIN1-MARKER" "$d/doc/latin1.txt" && [ "$(iconv -f latin1 -t utf-8 <<<$'Copyright \xa9 2026 J\xfcrgen M\xfcller LATIN1-MARKER')" = "$(cat "$d/doc/latin1.txt")" ] \
+  && ok || bad "tar nested: the Latin-1 file is not UTF-8"
+[ "$(cat "$d/doc/utf16.txt")" = "UTF16-MARKER Größe" ] && ok || bad "tar nested: the UTF-16 file is not UTF-8 without BOM"
+[ "$(cat "$d/doc/plain.txt")" = "plain UTF-8 Größe €" ] && ok || bad "tar nested: the UTF-8 file changed"
 grep -q GZ-MARKER-0123 "$d/doc/changes.txt.gz~gunzip" 2>/dev/null && grep -q "first gz member" "$d/doc/changes.txt.gz~gunzip" \
   && ok || bad "tar nested: the .gz file (two members) was not unpacked"
 [ ! -e "$d/doc/changes.txt.gz" ] && ok || bad "tar nested: the unpacked .gz file was also written as it is"
 [ -f "$d/doc/broken.gz" ] && [ -f "$d/doc/bomb.gz" ] && [ ! -e "$d/doc/bomb.gz~gunzip" ] && ok || bad "tar nested: broken or too large .gz not written as it is"
-got="$(jq -c '[.large_split, .pieces, .gunzipped, .archives_not_scanned, (.archives | sort)]' "$d.json" 2>/dev/null || true)"
-[ "$got" = '[1,3,1,4,["doc/bomb.gz","doc/broken.gz","lib/app.jar","lib/data.tar.gz"]]' ] && ok || bad "tar nested: report $got"
+n_pieces="$(find "$d" -name '*~part-*' | wc -l | tr -d ' ')"
+got="$(jq -c '[.large_split, .pieces, .gunzipped, .converted, .binary, .binary_parts_not_scanned, (.binary_parts | sort), .archives_not_scanned, (.archives | sort)]' "$d.json" 2>/dev/null || true)"
+[ "$got" = '[3,'"$n_pieces"',2,3,5,2,["doc/inner.gz~gunzip","doc/nul.txt~part-002"],4,["doc/bomb.gz","doc/broken.gz","lib/app.jar","lib/data.tar.gz"]]' ] \
+  && [ "$n_pieces" = 7 ] && ok || bad "tar nested: report $got ($n_pieces pieces)"
 
-# deb-members <ar file>: sets rc and log.
+# The byte limit counts data that is not written and unpacked .gz data.
+# limited <tar> <dest>: unpack.py with a limit of 3,000,000 bytes.
+limited() {
+  rc=0
+  log="$(python3 -I - "$unpack_py" "$1" "$2" 2>&1 <<'PY'
+import importlib.util, io, sys
+spec = importlib.util.spec_from_file_location("unpack", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m.MAX_BYTES = 3_000_000
+sys.stdin = io.TextIOWrapper(open(sys.argv[2], "rb"))
+sys.exit(m.main(["unpack.py", "tar", sys.argv[3], sys.argv[3] + ".json"]))
+PY
+)" || rc=$?
+}
+limited "$work/capbin.tar" "$work/t8"
+expect_rc "byte limit, large binary" 3
+expect_has "byte limit, large binary" "unpacks to more than 3000000 bytes"
+limited "$work/capgz.tar" "$work/t9"
+expect_rc "byte limit, .gz" 3
+expect_has "byte limit, .gz" "unpacks to more than 3000000 bytes"
+limited "$work/two.tar" "$work/t10"
+expect_rc "byte limit, small archive" 0
+
+unpack rpm-header "$work/header-latin1.txt" "$work/h1"
+expect_rc "rpm header" 0
+[ "$(cat "$work/h1/rpm-header.txt")" = "$(iconv -f latin1 -t utf-8 "$work/header-latin1.txt")" ] && ok || bad "rpm header: not written as UTF-8"
+[ "$(jq .converted "$work/h1.json")" = 1 ] && ok || bad "rpm header: not counted as converted"
+
+# deb-members <ar file>: sets rc, log and dm (the folder for _gpg* members).
 deb_members() {
   rc=0
-  log="$(python3 -I "$unpack_py" deb-members "$1" 2>&1)" || rc=$?
+  dm="$work/dm-$(basename "$1")"
+  log="$(python3 -I "$unpack_py" deb-members "$1" "$dm" "$dm.json" 2>&1)" || rc=$?
 }
 deb_members "$work/ok.ar"
 expect_rc "ar with _gpg member" 0
 expect_has "ar with _gpg member" "debian-binary control.tar.xz data.tar.xz _gpgbuilder"
+[ "$(cat "$dm/_gpgbuilder" 2>/dev/null)" = sig ] && ok || bad "ar with _gpg member: the member was not written"
+[ "$(jq -c '[.entries, .files]' "$dm.json" 2>/dev/null)" = '[1,1]' ] && ok || bad "ar with _gpg member: report"
 deb_members "$work/bsd.ar"
 expect_rc "ar with BSD name" 0
 expect_has "ar with BSD name" "data.tar.xz"
@@ -338,9 +433,10 @@ grep -q data-marker-deb "$deb_dir/data/usr/share/demo/readme.txt" 2>/dev/null &&
 [ -f "$deb_dir/data/usr/share/demo/.gitignore~package-publish" ] && ok || bad "real deb: .gitignore not renamed"
 [ ! -e "$deb_dir/data/etc/demo/link" ] && [ ! -L "$deb_dir/data/etc/demo/link" ] && ok || bad "real deb: the link was written"
 grep -q data-marker-rpm "$rpm_dir/payload/usr/share/demo/readme.txt" 2>/dev/null && ok || bad "real rpm: payload file missing"
-grep -q postinst-marker-rpm "$rpm_dir/rpm-header.txt" 2>/dev/null && ok || bad "real rpm: install script missing in rpm-header.txt"
-grep -q changelog-marker-rpm "$rpm_dir/rpm-header.txt" 2>/dev/null && ok || bad "real rpm: change log missing in rpm-header.txt"
-grep -q '^Name *: demo' "$rpm_dir/rpm-header.txt" 2>/dev/null && ok || bad "real rpm: information missing in rpm-header.txt"
+grep -q postinst-marker-rpm "$rpm_dir/header/rpm-header.txt" 2>/dev/null && ok || bad "real rpm: install script missing in rpm-header.txt"
+grep -q changelog-marker-rpm "$rpm_dir/header/rpm-header.txt" 2>/dev/null && ok || bad "real rpm: change log missing in rpm-header.txt"
+grep -q '^Name *: demo' "$rpm_dir/header/rpm-header.txt" 2>/dev/null && ok || bad "real rpm: information missing in rpm-header.txt"
+[[ "$(cat "$work/summary")" == *"| \`demo-1.0-1.noarch.rpm\` | header |"* ]] && ok || bad "real packages: summary row for the rpm header missing"
 expect_has "real packages" "Unpacked demo_1.0-1_all.deb (data)"
 [[ "$(cat "$work/summary")" == *"| \`demo-1.0-1.noarch.rpm\` | payload |"* ]] && ok || bad "real packages: summary row missing"
 
@@ -370,5 +466,24 @@ run_chain
 expect_rc "deb with extra member" 1
 expect_has "deb with extra member" "cannot unpack extra_1.0_all.deb: unpack: the .deb has members that dpkg-deb does not unpack: 'payload.bin'"
 rm -f "$ws/dist/extra_1.0_all.deb"
+
+# A signed .deb: dpkg-deb does not unpack the _gpgorigin member, so it is
+# written for the scan.
+python3 -I - "$ws/dist/demo_1.0-1_all.deb" "$ws/dist/signed_1.0_all.deb" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+if len(data) % 2:
+    data += b"\n"
+sig = b"-----BEGIN PGP SIGNATURE-----\nGPG-MARKER\n-----END PGP SIGNATURE-----\n"
+data += b"_gpgorigin/".ljust(16) + b"0".ljust(12) + b"0".ljust(6) + b"0".ljust(6) + b"100644".ljust(8)
+data += str(len(sig)).encode().ljust(10) + b"`\n" + sig + (b"\n" if len(sig) % 2 else b"")
+open(sys.argv[2], "wb").write(data)
+PY
+run_chain
+expect_rc "signed deb" 0
+grep -q GPG-MARKER "$(echo "$wdir"/scan/*-signed_1.0_all.deb)/signatures/_gpgorigin" 2>/dev/null && ok || bad "signed deb: _gpgorigin not written for the scan"
+[[ "$(cat "$work/summary")" == *"| \`signed_1.0_all.deb\` | signatures |"* ]] && ok || bad "signed deb: summary row missing"
+[[ "$(cat "$work/summary")" != *"| \`demo_1.0-1_all.deb\` | signatures |"* ]] && ok || bad "signed deb: a signatures row for a .deb without signatures"
+rm -f "$ws/dist/signed_1.0_all.deb"
 
 finish

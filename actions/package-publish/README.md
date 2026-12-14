@@ -135,7 +135,7 @@ optional, and calls that set it keep working. For this reason
 | --- | --- |
 | `published` | JSON list of the packages that Cloudsmith has processed. Each entry: `file`, `sha256`, `format`, `distribution`, `repository` (`<org>/<repository>`), `package` (Cloudsmith `slug_perm`), `url`. `[]` in scan-only mode and when nothing was published. Also set when the publish step fails: after a failed create request, the action still waits for the packages made before it, and lists those that Cloudsmith processed. |
 | `scan-status` | Result of the secret scan: `clean`, `found` (secrets found) or `error` (the scan did not run, or its result cannot be proven). Empty when an earlier step failed and the scan did not start. |
-| `scan-findings` | Number of secrets that the scan found. `0` when the scan is clean or had an error. Empty when the scan did not start. |
+| `scan-findings` | Number of secrets that the scan found, when `scan-status` is `found` (also when the scan had errors as well). `0` when `scan-status` is `clean` or `error`. Empty when the scan did not start. |
 | `failed-step` | `prepare`, `install`, `unpack`, `scan`, `exchange` or `publish`. Empty when the action succeeds. |
 
 The action sets no environment variable for the job and adds nothing to
@@ -223,22 +223,38 @@ What the scan sees:
 | --- | --- | --- |
 | `.deb` | `control/` | control files and install scripts (`dpkg-deb --ctrl-tarfile`) |
 | `.deb` | `data/` | files that the package installs (`dpkg-deb --fsys-tarfile`) |
+| `.deb` | `signatures/` | the `_gpg*` members (signatures), if the `.deb` has any |
 | `.rpm` | `payload/` | files that the package installs (`rpm2cpio`) |
-| `.rpm` | `rpm-header.txt` | header text: information, change log, install scripts and triggers (`rpm -qp --info --changelog --scripts --triggers --filetriggers`) |
+| `.rpm` | `header/rpm-header.txt` | header text: information, change log, install scripts and triggers (`rpm -qp --info --changelog --scripts --triggers --filetriggers`) |
 
 Before `dpkg-deb`, the action reads the member list of each `.deb`. A member
 other than `debian-binary`, `control.tar*`, `data.tar*` and `_gpg*` (or a
 second `control.tar*` or `data.tar*`) stops the action: `dpkg-deb` would not
-give that member to the scan. Data after the end of the tar or cpio stream
-(other than zero bytes) also stops the action.
+give that member to the scan. `dpkg-deb` also does not give the `_gpg*`
+members to the scan, so the action writes them to `signatures/`. (They are
+signatures of signed packages, for example from `debsigs`, so the action
+does not refuse them.) Data after the end of the tar or cpio stream (other
+than zero bytes) also stops the action. One part of a package can give at
+most 8 GiB (bytes read, with unpacked `.gz` data) and write at most 8 GiB;
+more stops the action.
 
-How the unpack helps the CLI:
+How the unpack helps the CLI. These rules change only the copies for the
+scan, never the published files:
 
+- **Text is always UTF-8 for the scan.** The Cycode CLI 3.28.3 reads each
+  file as strict UTF-8. With `--stop-on-error`, which the action uses, one
+  file that is not valid UTF-8 stops the whole scan (`Failed to read
+  file`). So the action writes text in UTF-8: UTF-16 or UTF-32 with a byte
+  order mark (BOM) is decoded by its BOM, and in other text each byte that
+  is not part of valid UTF-8 is read as Latin-1 (ISO 8859-1). Valid UTF-8
+  stays the same. This lets packages with Latin-1 files (for example man
+  pages and copyright files) pass the scan.
 - **Large text files are cut into pieces.** The Cycode CLI skips files over
-  5,000,000 bytes. A larger text file is written as pieces
-  `<name>~part-001`, `~part-002`, ... of 4,000,000 bytes. Each piece starts
-  64 KiB before the end of the piece before it, so a secret of up to 64 KiB
-  on a boundary is whole in one piece.
+  5,000,000 bytes. A larger text file (as UTF-8) is written as pieces
+  `<name>~part-001`, `~part-002`, ... of at most 4,000,000 bytes. Each cut
+  is between two characters. Each piece starts at least 64 KiB before the
+  end of the piece before it, so a secret of up to 64 KiB on a boundary is
+  whole in one piece.
 - **Single `.gz` files are unpacked.** A file `*.gz` (not `*.tar.gz`) of at
   most 64 MiB is unpacked to `<name>~gunzip` (at most 256 MiB unpacked). A
   larger or broken `.gz` stays as it is, and is listed as not scanned.
@@ -248,15 +264,20 @@ Limits. Read these before you trust a clean result:
 - **The Cycode CLI skips binary files.** A secret in a compiled program or
   library is not found. The log gives the number of binary files. A binary
   file over 5,000,000 bytes is not unpacked; the log lists it and the
-  action writes a warning.
+  action writes a warning. A piece of a large text file, or the output of
+  a `.gz` file, that the CLI sees as binary (for example a piece that
+  starts with zero bytes, or a tar file in a `.gz`) is also not scanned;
+  the log lists it and the action writes a warning.
 - **Archives in a package are not opened.** `.zip`, `.jar`, `.whl`,
   `.tar.*`, `.tgz`, `.xz`, `.bz2`, `.zst`, `.7z` and other compressed or
   archive files in a package are binary to the CLI, so their content is not
   scanned (only single `.gz` files are unpacked, see above). The log lists
   them and the action writes a warning.
 - **Some text encodings are binary to the CLI.** UTF-16 and UTF-32 text
-  without a byte order mark (BOM) has zero bytes, so the CLI skips it. With
-  a BOM, the CLI reads it.
+  without a byte order mark (BOM) has zero bytes, so the CLI skips it. (With
+  a BOM, the action writes it as UTF-8, see above.) Text in which most bytes
+  are above 127 (for example much CJK text) can also look binary to the
+  CLI.
 - The Cycode CLI skips some file types by name, for example images, `.css`,
   `.lock` and `.pdf`. The Cycode tenant can also exclude paths.
 - Symbolic links, hard links, devices and FIFOs are not unpacked. The data
@@ -333,8 +354,14 @@ Ubuntu 22.04 and 24.04 containers):
 - Unpack of real `.deb` files (`dpkg-deb --build`) and real `.rpm` files
   (`rpmbuild`), with control files, payload and the rpm header text; and
   the rules with crafted archives (links, `..`, FIFOs, ignore files, large
-  text files in pieces, large binary files, `.gz` files, nested archives,
-  data after the end, extra `.deb` members).
+  text files in pieces cut between characters, Latin-1 and UTF-16 text,
+  binary pieces, large binary files, `.gz` files, nested archives, data
+  after the end, extra and `_gpg*` `.deb` members, the 8 GiB limit with a
+  lower test limit).
+- The file reader of the Cycode CLI 3.28.3 (`get_relevant_documents` with
+  `stop_on_error`, called directly): a Latin-1 file and a UTF-16 file with
+  a BOM stop it with `Failed to read file`; the same files after the unpack
+  are read.
 - The install of the pinned Cycode CLI 3.28.3 with `--require-hashes` on
   Python 3.10 (Ubuntu 22.04, x86_64) and 3.12 (Ubuntu 24.04, x86_64 and
   arm64).

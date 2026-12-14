@@ -11,7 +11,8 @@
 #     scan ID, a detection that is not an object and a detections value that
 #     is not a list each fail the step;
 #   - the outputs status (clean, found, error) and findings (a count) are
-#     written on every exit;
+#     written on every exit; findings is 0 unless the status is found, and
+#     a finding with an error is found;
 #   - findings fail the step and are listed by package, file and line,
 #     without the secret value;
 #   - the client secret is masked first and is never in argv;
@@ -50,6 +51,7 @@ case "$(cat "$here/mode")" in
   nothing) ;;
   exit2) printf '{"scan_ids":["s"],"detections":[],"report_urls":[],"errors":[]}\n'; exit 2 ;;
   noid) printf '{"scan_ids":[],"detections":[],"report_urls":[],"errors":[]}\n' ;;
+  found-and-error) printf '{"scan_ids":["scan-4"],"detections":[{"type":"secret","message":"m","detection_details":{"file_path":"%s/001-tool_1.0_amd64.deb/data/etc","file_name":"tool.conf","line":2}}],"report_urls":[],"errors":[{"code":"upload_error","message":"one batch failed"}]}\n' "$root" ;;
   nonobject) printf '{"scan_ids":["s"],"detections":["not an object"],"report_urls":[],"errors":[]}\n' ;;
   nulldets) printf '{"scan_ids":["s"],"detections":null,"report_urls":[],"errors":[]}\n' ;;
 esac
@@ -123,6 +125,12 @@ summary_text="$(cat "$work/summary")"
 run_scan found-soft
 expect_rc "finding with exit 0" 1
 expect_has "finding with exit 0" "control/postinst line 7"
+expect_outputs "finding with exit 0" found 1
+
+run_scan found-and-error
+expect_rc "finding and an error" 1
+expect_has "finding and an error" "found 1 secret(s)"
+expect_outputs "finding and an error" found 1
 
 run_scan auth
 expect_rc "soft-fail auth error" 1

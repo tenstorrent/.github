@@ -1,18 +1,22 @@
-"""Unpacks one archive for the secret scan, or checks the members of a .deb.
+"""Unpacks one archive for the secret scan.
 
 Usage:
-  python3 -I unpack.py tar|cpio <dest> <report>   (archive stream on stdin)
-  python3 -I unpack.py deb-members <file.deb>
+  python3 -I unpack.py tar|cpio|rpm-header <dest> <report>   (data on stdin)
+  python3 -I unpack.py deb-members <file.deb> <dest> <report>
 
   tar   a plain (not compressed) tar stream, from dpkg-deb --ctrl-tarfile or
         dpkg-deb --fsys-tarfile
   cpio  a "newc" cpio stream, from rpm2cpio
+  rpm-header  the header text of an .rpm (from rpm -qp), written as
+        <dest>/rpm-header.txt with the rules below
   deb-members  reads the ar member list of a .deb. Only debian-binary,
         control.tar*, data.tar* and _gpg* are allowed, and debian-binary,
         control.tar* and data.tar* each exactly one time. Any other member
-        could carry data that dpkg-deb does not give to the scan.
+        could carry data that dpkg-deb does not give to the scan. The _gpg*
+        members (signatures) are written to <dest> for the scan, with the
+        rules below. Prints the member names.
 
-Rules for tar and cpio. They make the result safe to scan, and complete:
+Rules. They make the result safe to scan, and complete:
   - Only regular files and folders are written. Symbolic links, hard links,
     devices and FIFOs are not written: a link could point at a file of the
     runner (and the scanner sends file content to Cycode), and a FIFO could
@@ -24,29 +28,40 @@ Rules for tar and cpio. They make the result safe to scan, and complete:
     scans (.gitignore, .cycodeignore, .git, .cycode), gets the suffix
     '~package-publish'. Then the package cannot hide its own files from the
     scan, and the scanner still reads these files.
-  - The Cycode CLI does not scan a file over 5,000,000 bytes. A larger file
-    that is not binary is written as pieces '<name>~part-NNN' of 4,000,000
-    bytes; each piece starts 65,536 bytes before the end of the one before
-    it, so a secret of up to 65,536 bytes on a boundary is whole in one
-    piece. A larger binary file is not written (the CLI does not scan
-    binary files) and is listed.
+  - "Binary" is the rule of the Cycode CLI 3.28.3 (binary_utils.py,
+    is_binary_string) on the first 1024 bytes. The CLI does not scan binary
+    files. A binary file is written as it is; over 5,000,000 bytes it is not
+    written, and it is listed.
+  - Text (not binary): the CLI reads each file as strict UTF-8, and with
+    --stop-on-error a file that is not valid UTF-8 stops the whole scan. So
+    the scan copy of a text file is always UTF-8: UTF-16 or UTF-32 with a
+    byte order mark is decoded by that mark; in other text, each byte that
+    is not part of valid UTF-8 is read as Latin-1. Valid UTF-8 stays
+    unchanged. Only the scan copy changes, never the published file.
+  - The CLI does not scan a file over 5,000,000 bytes. Text that is larger
+    (as UTF-8) is written as pieces '<name>~part-NNN' of at most 4,000,000
+    bytes, cut between two characters. Each piece starts at least 65,536
+    bytes before the end of the one before it, so a secret of up to 65,536
+    bytes on a boundary is whole in one piece.
   - A single-file gzip member (name '*.gz', not '*.tar.gz') of at most
     64 MiB is unpacked to '<name>~gunzip' (at most 256 MiB), so the scan
     sees its text. A .gz that is larger, broken or bigger when unpacked is
     written as it is and listed as an archive that is not scanned.
   - Other nested archives (.zip, .jar, .whl, .tar.*, .xz, ...) are written
     as they are; the CLI sees them as binary. They are listed.
-  - "Binary" is the rule of the Cycode CLI 3.28.3 (binary_utils.py,
-    is_binary_string) on the first 1024 bytes. The report counts the
-    written files and pieces that the CLI will skip as binary.
+  - A piece, a '~gunzip' file or a converted text file that the CLI will
+    see as binary (for example a piece that starts with zero bytes, or a
+    tar file in a .gz) is listed as not scanned.
   - Data after the end of the archive (other than zero bytes) stops the
     unpack: a reader can stop early, and the rest would not be scanned.
-  - At most 8 GiB are written for one archive; more stops the unpack.
+  - At most 8 GiB are read from one archive (with the unpacked .gz data),
+    and at most 8 GiB are written; more stops the unpack.
 
 Writes a JSON report to <report>. Exit 0 on success, 3 for an unsafe or
 broken archive, 2 for usage.
 """
 
+import codecs
 import json
 import os
 import re
@@ -59,7 +74,7 @@ PIECE_BYTES = 4_000_000
 OVERLAP_BYTES = 65_536
 GZ_IN_MAX = 64 * 1024 * 1024
 GZ_OUT_MAX = 256 * 1024 * 1024
-MAX_WRITTEN = 8 * 1024 * 1024 * 1024
+MAX_BYTES = 8 * 1024 * 1024 * 1024
 MAX_ENTRIES = 500_000
 MAX_LISTED = 200
 CHUNK = 1 << 20
@@ -82,6 +97,39 @@ _BOMS = (
     (b"\xff\xfe", "utf-16-le"),
     (b"\xfe\xff", "utf-16-be"),
 )
+
+
+def bom_codec(head):
+    """Returns (BOM, codec) when the CLI reads head as BOM-marked UTF-16/32."""
+    for bom, encoding in _BOMS:
+        if head.startswith(bom):
+            try:
+                head.decode(encoding)
+                return bom, encoding
+            except UnicodeDecodeError:
+                pass
+    return None
+
+
+# Error handler for the UTF-8 decoder: a byte that is not part of valid
+# UTF-8 is read as Latin-1 (this cannot fail). The counter shows if it ran.
+FALLBACK = "package-publish-latin1"
+FALLBACK_HITS = [0]
+
+
+def _latin1_fallback(err):
+    FALLBACK_HITS[0] += 1
+    return err.object[err.start:err.end].decode("latin-1"), err.end
+
+
+codecs.register_error(FALLBACK, _latin1_fallback)
+
+
+def utf8_start(buf, pos):
+    """The nearest position at or before pos that starts a UTF-8 character."""
+    while pos > 0 and (buf[pos] & 0xC0) == 0x80:
+        pos -= 1
+    return pos
 
 
 def looks_binary(chunk, name=b""):
@@ -135,10 +183,10 @@ class BadGzip(Exception):
     pass
 
 
-def inflate(data):
+def inflate(data, count):
     """Yields the unpacked chunks of a gzip file (also with more than one
     member). Raises BadGzip when the data is broken or unpacks to more than
-    GZ_OUT_MAX bytes."""
+    GZ_OUT_MAX bytes. count(n) is called for each chunk."""
     total = 0
     rest = data
     try:
@@ -147,6 +195,7 @@ def inflate(data):
             while True:
                 chunk = d.decompress(rest, CHUNK)
                 total += len(chunk)
+                count(len(chunk))
                 if total > GZ_OUT_MAX:
                     raise BadGzip("too large")
                 if chunk:
@@ -163,11 +212,11 @@ def inflate(data):
         raise BadGzip(str(err))
 
 
-def gunzip_ok(data):
+def gunzip_ok(data, count):
     """True when inflate(data) gives all its data without an error. A first
     pass, so that the unpacked data is not kept in memory."""
     try:
-        for _ in inflate(data):
+        for _ in inflate(data, count):
             pass
     except BadGzip:
         return False
@@ -187,6 +236,7 @@ class Unpacker:
     def __init__(self, dest):
         self.dest = os.fsencode(dest)
         self.entries = 0
+        self.processed = 0
         self.written = 0
         self.written_bytes = 0
         self.folders = 0
@@ -194,11 +244,14 @@ class Unpacker:
         self.special = 0
         self.renamed = 0
         self.binary = 0
+        self.converted = 0
         self.large_split = 0
         self.pieces = 0
         self.gunzipped = 0
         self.large_binary = []
         self.large_binary_count = 0
+        self.binary_parts = []
+        self.binary_parts_count = 0
         self.archives = []
         self.archive_count = 0
         os.makedirs(self.dest, mode=0o700, exist_ok=False)
@@ -230,6 +283,12 @@ class Unpacker:
         if self.entries > MAX_ENTRIES:
             raise Unsafe("the archive has more than %d members" % MAX_ENTRIES)
 
+    def add_processed(self, n):
+        """Counts bytes read from the archive and unpacked from .gz files."""
+        self.processed += n
+        if self.processed > MAX_BYTES:
+            raise Unsafe("the archive unpacks to more than %d bytes" % MAX_BYTES)
+
     def folder(self, parts):
         path = self.dest
         for part in parts:
@@ -247,7 +306,9 @@ class Unpacker:
         if len(items) < MAX_LISTED:
             items.append(entry)
 
-    def write_file(self, parts, data):
+    def write_file(self, parts, data, must_scan):
+        """Writes one file. must_scan: list it as not scanned if the CLI
+        will see it as binary (a piece, a '~gunzip' file, converted text)."""
         parent = self.folder(parts[:-1])
         target = os.path.join(parent, parts[-1])
         n = 1
@@ -255,50 +316,108 @@ class Unpacker:
             n += 1
             target = os.path.join(parent, parts[-1] + b"~%d" % n)
         self.written_bytes += len(data)
-        if self.written_bytes > MAX_WRITTEN:
-            raise Unsafe("the archive unpacks to more than %d bytes" % MAX_WRITTEN)
+        if self.written_bytes > MAX_BYTES:
+            raise Unsafe("the archive unpacks to more than %d bytes" % MAX_BYTES)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(target, flags, 0o600)
         with os.fdopen(fd, "wb") as out:
             out.write(data)
         self.written += 1
-        if looks_binary(bytes(data[:1024]), parts[-1]):
+        if looks_binary(bytes(data[:1024]), os.path.basename(target)):
             self.binary += 1
+            if must_scan:
+                self.binary_parts_count += 1
+                self.listed(self.binary_parts, os.path.relpath(target, self.dest).decode("utf-8", "replace"))
 
-    def emit(self, parts, chunks):
-        """Writes one file from its chunks: as it is, as pieces, or not (large binary)."""
+    def emit(self, parts, chunks, derived=False):
+        """Writes one file from its chunks. derived: the data is not a file
+        of the package as it is (the output of a .gz)."""
         it = iter(chunks)
-        buf = bytearray()
+        head = bytearray()
         for chunk in it:
+            head += chunk
+            if len(head) >= 1024:
+                break
+        if looks_binary(bytes(head[:1024]), parts[-1]):
+            self.emit_binary(parts, head, it, derived)
+        else:
+            self.emit_text(parts, head, it)
+
+    def emit_binary(self, parts, buf, it, derived):
+        while len(buf) <= MAX_SCAN_BYTES:
+            chunk = next(it, None)
+            if chunk is None:
+                break
+            buf += chunk
+        if len(buf) <= MAX_SCAN_BYTES:
+            self.write_file(parts, bytes(buf), derived)
+            return
+        size = len(buf) + sum(len(c) for c in it)
+        self.large_binary_count += 1
+        self.listed(self.large_binary, {"name": os.fsdecode(b"/".join(parts)), "size": size})
+
+    def utf8_chunks(self, head, it, state):
+        """Yields the text as UTF-8. Sets state["converted"] when the output
+        is not the same as the input."""
+        found = bom_codec(bytes(head[:1024]))
+        if found:
+            bom, encoding = found
+            state["converted"] = True
+            decoder = codecs.getincrementaldecoder(encoding)(errors="replace")
+            first = bytes(head[len(bom):])
+        else:
+            decoder = codecs.getincrementaldecoder("utf-8")(errors=FALLBACK)
+            first = bytes(head)
+        hits = FALLBACK_HITS[0]
+        text = decoder.decode(first)
+        if text:
+            yield text.encode("utf-8", "replace")
+        for chunk in it:
+            text = decoder.decode(chunk)
+            if text:
+                yield text.encode("utf-8", "replace")
+        text = decoder.decode(b"", True)
+        if text:
+            yield text.encode("utf-8", "replace")
+        if FALLBACK_HITS[0] != hits:
+            state["converted"] = True
+
+    def emit_text(self, parts, head, it):
+        state = {"converted": False}
+        out = self.utf8_chunks(head, it, state)
+        buf = bytearray()
+        for chunk in out:
             buf += chunk
             if len(buf) > MAX_SCAN_BYTES:
                 break
         if len(buf) <= MAX_SCAN_BYTES:
-            self.write_file(parts, bytes(buf))
-            return
-        name = os.fsdecode(b"/".join(parts))
-        if looks_binary(bytes(buf[:1024]), parts[-1]):
-            size = len(buf) + sum(len(c) for c in it)
-            self.large_binary_count += 1
-            self.listed(self.large_binary, {"name": name, "size": size})
+            self.write_file(parts, bytes(buf), True)
+            if state["converted"]:
+                self.converted += 1
             return
         self.large_split += 1
         pending = buf
         done = False
         n = 0
         while True:
-            while len(pending) < PIECE_BYTES and not done:
-                chunk = next(it, None)
+            while len(pending) <= PIECE_BYTES and not done:
+                chunk = next(out, None)
                 if chunk is None:
                     done = True
                 else:
                     pending += chunk
             n += 1
-            self.write_file(parts[:-1] + [parts[-1] + b"~part-%03d" % n], bytes(pending[:PIECE_BYTES]))
+            piece = parts[:-1] + [parts[-1] + b"~part-%03d" % n]
             self.pieces += 1
             if done and len(pending) <= PIECE_BYTES:
+                self.write_file(piece, bytes(pending), True)
                 break
-            del pending[:PIECE_BYTES - OVERLAP_BYTES]
+            # The output is valid UTF-8: cut only between two characters.
+            cut = utf8_start(pending, PIECE_BYTES)
+            self.write_file(piece, bytes(pending[:cut]), True)
+            del pending[:utf8_start(pending, cut - OVERLAP_BYTES)]
+        if state["converted"]:
+            self.converted += 1
 
     def regular(self, parts, size, stream):
         """Handles one regular file member. stream.read(n) gives its data."""
@@ -307,9 +426,9 @@ class Unpacker:
         name = parts[-1]
         if is_single_gz(name) and size <= GZ_IN_MAX:
             data = b"".join(chunks_of(stream, size))
-            if gunzip_ok(data):
+            if gunzip_ok(data, self.add_processed):
                 self.gunzipped += 1
-                self.emit(parts[:-1] + [name + b"~gunzip"], inflate(data))
+                self.emit(parts[:-1] + [name + b"~gunzip"], inflate(data, self.add_processed), derived=True)
                 return
             self.archive_count += 1
             self.listed(self.archives, os.fsdecode(b"/".join(parts)))
@@ -323,12 +442,16 @@ class Unpacker:
     def report(self):
         return {
             "entries": self.entries,
+            "processed": self.processed,
             "files": self.written,
             "bytes": self.written_bytes,
             "folders": self.folders,
             "binary": self.binary,
+            "converted": self.converted,
             "large_split": self.large_split,
             "pieces": self.pieces,
+            "binary_parts_not_scanned": self.binary_parts_count,
+            "binary_parts": self.binary_parts,
             "large_binary_not_scanned": self.large_binary_count,
             "large_binary": self.large_binary,
             "gunzipped": self.gunzipped,
@@ -343,14 +466,16 @@ class Unpacker:
 class TailReader:
     """Reads from a stream, counts the bytes, and keeps the last ones."""
 
-    def __init__(self, raw):
+    def __init__(self, raw, count):
         self.raw = raw
+        self.count = count
         self.total = 0
         self.ring = bytearray()
 
     def read(self, n=-1):
         data = self.raw.read(n)
         self.total += len(data)
+        self.count(len(data))
         self.ring += data
         if len(self.ring) > RING_BYTES:
             del self.ring[:len(self.ring) - RING_BYTES]
@@ -370,7 +495,7 @@ def only_zeros_left(stream, already=b""):
 
 
 def unpack_tar(u, raw):
-    stream = TailReader(raw)
+    stream = TailReader(raw, u.add_processed)
     try:
         archive = tarfile.open(fileobj=stream, mode="r|")
     except tarfile.TarError as err:
@@ -410,8 +535,9 @@ def read_exact(stream, n):
     return buf
 
 
-def unpack_cpio(u, stream):
+def unpack_cpio(u, raw):
     """Reads the cpio "newc" form (magic 070701 or 070702)."""
+    stream = TailReader(raw, u.add_processed)
     while True:
         header = read_exact(stream, 110)
         magic = header[:6]
@@ -455,9 +581,11 @@ def unpack_cpio(u, stream):
 DEB_MEMBER = re.compile(rb"\A(debian-binary|control\.tar.*|data\.tar.*|_gpg.*)\Z", re.S)
 
 
-def deb_members(path):
-    """Returns the ar member names of a .deb; raises Unsafe for a bad list."""
+def deb_members(path, u):
+    """Checks the ar member list of a .deb (raises Unsafe for a bad list),
+    writes the _gpg* members with u, and returns the member names."""
     names = []
+    signatures = []
     with open(path, "rb") as f:
         end = os.fstat(f.fileno()).st_size
         if f.read(8) != b"!<arch>\n":
@@ -486,44 +614,58 @@ def deb_members(path):
                 size -= length
             elif name.endswith(b"/") and name != b"/":
                 name = name[:-1]
-            skip = size + size % 2
             if f.tell() + size > end:
                 raise Unsafe("an ar member is longer than the file")
-            f.seek(min(f.tell() + skip, end))
+            if name.startswith(b"_gpg"):
+                signatures.append((name, f.tell(), size))
+            f.seek(min(f.tell() + size + size % 2, end))
             names.append(name)
-    bad = [n for n in names if not DEB_MEMBER.match(n)]
-    if bad:
-        raise Unsafe("the .deb has members that dpkg-deb does not unpack: %s. Only debian-binary, "
-                     "control.tar*, data.tar* and _gpg* are allowed"
-                     % ", ".join(repr(os.fsdecode(n)) for n in bad[:5]))
-    for label, test in (("debian-binary", lambda n: n == b"debian-binary"),
-                        ("control.tar*", lambda n: n.startswith(b"control.tar")),
-                        ("data.tar*", lambda n: n.startswith(b"data.tar"))):
-        count = sum(1 for n in names if test(n))
-        if count != 1:
-            raise Unsafe("the .deb has %d %s members, not 1" % (count, label))
+        bad = [n for n in names if not DEB_MEMBER.match(n)]
+        if bad:
+            raise Unsafe("the .deb has members that dpkg-deb does not unpack: %s. Only debian-binary, "
+                         "control.tar*, data.tar* and _gpg* are allowed"
+                         % ", ".join(repr(os.fsdecode(n)) for n in bad[:5]))
+        for label, test in (("debian-binary", lambda n: n == b"debian-binary"),
+                            ("control.tar*", lambda n: n.startswith(b"control.tar")),
+                            ("data.tar*", lambda n: n.startswith(b"data.tar"))):
+            count = sum(1 for n in names if test(n))
+            if count != 1:
+                raise Unsafe("the .deb has %d %s members, not 1" % (count, label))
+        # dpkg-deb does not give the signatures to the scan: write them here.
+        for name, offset, size in signatures:
+            u.count()
+            f.seek(offset)
+            u.add_processed(size)
+            u.regular(u.parts(name), size, f)
     return names
 
 
+def unpack_text(u, raw, name):
+    """Writes the whole stream as one file <name>."""
+    stream = TailReader(raw, u.add_processed)
+    u.count()
+    u.emit(u.parts(name), iter(lambda: stream.read(CHUNK), b""))
+
+
 def main(argv):
-    if len(argv) == 3 and argv[1] == "deb-members":
-        try:
-            names = deb_members(argv[2])
-        except (Unsafe, OSError) as err:
-            print("unpack: %s" % err, file=sys.stderr)
-            return 3
-        print(" ".join(os.fsdecode(n) for n in names))
-        return 0
-    if len(argv) != 4 or argv[1] not in ("tar", "cpio"):
-        print("usage: unpack.py tar|cpio <dest> <report> | deb-members <file>", file=sys.stderr)
+    if len(argv) == 4 and argv[1] in ("tar", "cpio", "rpm-header"):
+        pass
+    elif not (len(argv) == 5 and argv[1] == "deb-members"):
+        print("usage: unpack.py tar|cpio|rpm-header <dest> <report> | deb-members <file> <dest> <report>",
+              file=sys.stderr)
         return 2
-    kind, dest, report = argv[1], argv[2], argv[3]
+    kind = argv[1]
+    dest, report = argv[-2], argv[-1]
     try:
         u = Unpacker(dest)
         if kind == "tar":
             unpack_tar(u, sys.stdin.buffer)
-        else:
+        elif kind == "cpio":
             unpack_cpio(u, sys.stdin.buffer)
+        elif kind == "rpm-header":
+            unpack_text(u, sys.stdin.buffer, b"rpm-header.txt")
+        else:
+            print(" ".join(os.fsdecode(n) for n in deb_members(argv[2], u)))
     except (Unsafe, OSError) as err:
         print("unpack: %s" % err, file=sys.stderr)
         return 3

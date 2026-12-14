@@ -125,11 +125,15 @@ result="$WORK_DIR/scan-result.json"
 python3 -I "$here/scan-result.py" "$out" "$rc" "$scan_root" >"$result" \
   || fail "internal error: cannot read the output of the Cycode CLI."
 status="$(jq -r .status "$result")"
+# findings is the count only when the status is found; else it stays 0.
 case "$status" in
-  clean | found) scan_status="$status" ;;
+  clean) scan_status=clean ;;
+  found)
+    scan_status=found
+    scan_findings="$(jq '.findings | length' "$result")"
+    ;;
   *) scan_status=error ;;
 esac
-scan_findings="$(jq '.findings | length' "$result")"
 
 # ── 3. Report ──────────────────────────────────────────────────────────────
 jq -r '.report_urls[]' "$result" | while IFS= read -r u; do echo "Cycode report: $u"; done

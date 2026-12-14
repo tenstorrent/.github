@@ -109,8 +109,9 @@ outputs:
     value: ${{ steps.scan.outputs.status }}
   scan-findings:
     description: >-
-      Number of secrets that the scan found. `0` when the scan is clean or
-      had an error. Empty when the scan did not start.
+      Number of secrets that the scan found, when scan-status is `found`
+      (also when the scan had errors as well). `0` when scan-status is
+      `clean` or `error`. Empty when the scan did not start.
     value: ${{ steps.scan.outputs.findings }}
   failed-step:
     description: >-
