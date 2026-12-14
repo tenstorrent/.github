@@ -225,7 +225,7 @@ What the scan sees:
 | `.deb` | `data/` | files that the package installs (`dpkg-deb --fsys-tarfile`) |
 | `.deb` | `signatures/` | the `_gpg*` members (signatures), if the `.deb` has any |
 | `.rpm` | `payload/` | files that the package installs (`rpm2cpio`) |
-| `.rpm` | `header/rpm-header.txt` | header text: information, change log, install scripts and triggers (`rpm -qp --info --changelog --scripts --triggers --filetriggers`) |
+| `.rpm` | `header/rpm-header.txt` | header text: information, change log, install scripts and triggers (`rpm -qp --info --changelog --scripts --triggers --filetriggers`); always handled as text (made UTF-8), never as binary |
 
 Before `dpkg-deb`, the action reads the member list of each `.deb`. A member
 other than `debian-binary`, `control.tar*`, `data.tar*` and `_gpg*` (or a
@@ -234,7 +234,8 @@ give that member to the scan. `dpkg-deb` also does not give the `_gpg*`
 members to the scan, so the action writes them to `signatures/`. (They are
 signatures of signed packages, for example from `debsigs`, so the action
 does not refuse them.) Data after the end of the tar or cpio stream (other
-than zero bytes) also stops the action. One part of a package can give at
+than zero bytes) also stops the action, and so does a sparse tar member
+(`dpkg-deb` does not make them). One part of a package can give at
 most 8 GiB (bytes read, with unpacked `.gz` data) and write at most 8 GiB;
 more stops the action.
 
@@ -275,7 +276,11 @@ Limits. Read these before you trust a clean result:
   them and the action writes a warning.
 - **Some text encodings are binary to the CLI.** UTF-16 and UTF-32 text
   without a byte order mark (BOM) has zero bytes, so the CLI skips it. (With
-  a BOM, the action writes it as UTF-8, see above.) Text in which most bytes
+  a BOM, the action writes it as UTF-8, see above.) A file that starts with
+  a UTF-16 or UTF-32 BOM is decoded with that encoding to its end: text in
+  another encoding later in the file (for example ASCII) becomes wrong
+  characters in the scan copy, and the scan cannot find a secret in it.
+  Text in which most bytes
   are above 127 (for example much CJK text) can also look binary to the
   CLI.
 - The Cycode CLI skips some file types by name, for example images, `.css`,

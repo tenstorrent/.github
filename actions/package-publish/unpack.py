@@ -8,7 +8,7 @@ Usage:
         dpkg-deb --fsys-tarfile
   cpio  a "newc" cpio stream, from rpm2cpio
   rpm-header  the header text of an .rpm (from rpm -qp), written as
-        <dest>/rpm-header.txt with the rules below
+        <dest>/rpm-header.txt with the rules below; it is always text
   deb-members  reads the ar member list of a .deb. Only debian-binary,
         control.tar*, data.tar* and _gpg* are allowed, and debian-binary,
         control.tar* and data.tar* each exactly one time. Any other member
@@ -54,6 +54,8 @@ Rules. They make the result safe to scan, and complete:
     tar file in a .gz) is listed as not scanned.
   - Data after the end of the archive (other than zero bytes) stops the
     unpack: a reader can stop early, and the rest would not be scanned.
+  - A sparse tar member stops the unpack: its holes are not in the stream,
+    so the byte limit would not stop a huge one.
   - At most 8 GiB are read from one archive (with the unpacked .gz data),
     and at most 8 GiB are written; more stops the unpack.
 
@@ -507,6 +509,12 @@ def unpack_tar(u, raw):
                 parts = u.parts(member.name)
                 if member.isdir():
                     u.folder(parts)
+                elif member.issparse():
+                    # tarfile makes the zero bytes of the holes itself, so
+                    # the byte limit on the stream does not stop a huge
+                    # sparse file. dpkg-deb does not make sparse members.
+                    raise Unsafe("the tar stream has a sparse member (%r); the action refuses sparse members"
+                                 % member.name)
                 elif member.isreg():
                     u.regular(parts, member.size, archive.extractfile(member))
                 elif member.issym() or member.islnk():
@@ -641,10 +649,12 @@ def deb_members(path, u):
 
 
 def unpack_text(u, raw, name):
-    """Writes the whole stream as one file <name>."""
+    """Writes the whole stream as one text file <name>. It is always text
+    (made UTF-8), also when one odd byte (for example 0xFF in a Summary)
+    would make the binary test say binary."""
     stream = TailReader(raw, u.add_processed)
     u.count()
-    u.emit(u.parts(name), iter(lambda: stream.read(CHUNK), b""))
+    u.emit_text(u.parts(name), bytearray(), iter(lambda: stream.read(CHUNK), b""))
 
 
 def main(argv):

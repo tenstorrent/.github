@@ -22,7 +22,9 @@
 #     a tar or cpio stream stop the unpack;
 #   - the .deb member check: only debian-binary, control.tar*, data.tar*,
 #     _gpg*, each of the first three one time; _gpg* members are written;
-#   - the rpm header text is written as UTF-8.
+#   - the rpm header text is written as UTF-8, also with a 0xFF byte that
+#     would make it binary;
+#   - a sparse tar member stops the unpack.
 # Checks of prepare.sh + unpack.sh with a real .deb (dpkg-deb --build) and a
 # real .rpm (rpmbuild): control files, install scripts, data, payload, rpm
 # header text; a copy that changed after the prepare step stops the unpack;
@@ -165,6 +167,25 @@ open(os.path.join(work, "junk.ar"), "wb").write(ar(ok_members) + b"junk")
 # not written, and a small .gz that unpacks to 4 MB.
 tar(os.path.join(work, "capbin.tar"), [("./big.bin", "file", b"\x00" * 6_000_000)])
 tar(os.path.join(work, "capgz.tar"), [("./big.txt.gz", "file", gzip.compress(b"a" * 4_000_000))])
+open(os.path.join(work, "header-ff.txt"), "wb").write(b"Name        : demo\nSummary     : caf\xff HEADER-FF-MARKER\n")
+
+# A GNU sparse member: 512 bytes of data at offset 10 GiB, so tarfile would
+# make 10 GiB of zero bytes that are not in the stream.
+info = tarfile.TarInfo("./hole.bin")
+info.type = tarfile.GNUTYPE_SPARSE
+info.size = 512
+head = bytearray(info.tobuf(tarfile.GNU_FORMAT))
+hole = 10 * 1024 ** 3
+head[386:398] = b"%011o\0" % hole
+head[398:410] = b"%011o\0" % 512
+head[482] = 0
+head[483:495] = b"%011o\0" % (hole + 512)
+head[148:156] = b" " * 8
+head[148:156] = b"%06o\0 " % sum(head)
+with open(os.path.join(work, "sparse.tar"), "wb") as f:
+    f.write(bytes(head) + b"x" * 512 + b"\0" * 10240)
+with tarfile.open(os.path.join(work, "sparse.tar")) as t:
+    assert t.getmembers()[0].issparse()
 open(os.path.join(work, "header-latin1.txt"), "wb").write(b"Name        : demo\n* Mon Dec 14 2026 J\xfcrgen - 1.0-1\n- caf\xe9 HEADER-MARKER\n")
 
 def newc(entries):
@@ -309,6 +330,15 @@ unpack rpm-header "$work/header-latin1.txt" "$work/h1"
 expect_rc "rpm header" 0
 [ "$(cat "$work/h1/rpm-header.txt")" = "$(iconv -f latin1 -t utf-8 "$work/header-latin1.txt")" ] && ok || bad "rpm header: not written as UTF-8"
 [ "$(jq .converted "$work/h1.json")" = 1 ] && ok || bad "rpm header: not counted as converted"
+unpack rpm-header "$work/header-ff.txt" "$work/h2"
+expect_rc "rpm header with 0xFF" 0
+[ "$(cat "$work/h2/rpm-header.txt")" = $'Name        : demo\nSummary     : caf\xc3\xbf HEADER-FF-MARKER' ] && ok || bad "rpm header with 0xFF: not written as UTF-8 text"
+[ "$(jq -c '[.binary, .binary_parts_not_scanned, .converted]' "$work/h2.json")" = '[0,0,1]' ] && ok || bad "rpm header with 0xFF: report $(jq -c . "$work/h2.json")"
+
+timeout 60 python3 -I "$unpack_py" tar "$work/t11" "$work/t11.json" <"$work/sparse.tar" >"$work/sparse.log" 2>&1 && rc=0 || rc=$?
+log="$(cat "$work/sparse.log")"
+expect_rc "sparse member" 3
+expect_has "sparse member" "refuses sparse members"
 
 # deb-members <ar file>: sets rc, log and dm (the folder for _gpg* members).
 deb_members() {
