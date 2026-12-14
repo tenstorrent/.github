@@ -83,7 +83,8 @@ sha256_of() {
 
 # Checks that WORK_DIR is a work folder that prepare.sh made, and loads the plan.
 load_plan() {
-  [ -n "${WORK_DIR:-}" ] && [ -d "$WORK_DIR" ] && [ -f "$WORK_DIR/plan.json" ] \
-    || fail "internal error: the work folder of the action is missing. Run the job again."
+  if [ -z "${WORK_DIR:-}" ] || [ ! -d "$WORK_DIR" ] || [ ! -f "$WORK_DIR/plan.json" ]; then
+    fail "internal error: the work folder of the action is missing. Run the job again."
+  fi
   PLAN="$WORK_DIR/plan.json"
 }

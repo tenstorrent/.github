@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2015,SC2016,SC2329 # ok never fails; backticks are Markdown; some functions run by name.
+# shellcheck disable=SC2015,SC2016 # ok never fails; backticks are Markdown.
 # Test helper for .github/workflows/package-publish-test.yml. Not used by the action.
 # Runs prepare.sh directly, without GitHub. Checks:
 #   - the runner (Linux only), the event (pull_request_target refused) and

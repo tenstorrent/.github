@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2016,SC2015,SC2329 # Single quotes hold JSON and Markdown, not expansions.
+# shellcheck disable=SC2016,SC2015 # Single quotes hold JSON and Markdown, not expansions.
 # Test helper for .github/workflows/package-publish-test.yml. Not used by the action.
 # Runs scan.sh with a fake Cycode CLI (no network, no real credentials).
 # Checks:

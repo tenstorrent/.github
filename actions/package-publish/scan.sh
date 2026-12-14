@@ -33,8 +33,9 @@ unset PP_CYCODE_CLIENT_SECRET
 client_id="${PP_CYCODE_CLIENT_ID:-}"
 api_url="${PP_CYCODE_API_URL:-}"
 app_url="${PP_CYCODE_APP_URL:-}"
-[ -n "$client_id" ] && [ -n "$client_secret" ] \
-  || fail "the Cycode client ID or client secret is empty. Pass both inputs from secrets."
+if [ -z "$client_id" ] || [ -z "$client_secret" ]; then
+  fail "the Cycode client ID or client secret is empty. Pass both inputs from secrets."
+fi
 case "$api_url" in
   https://api.cycode.com | https://api.eu.cycode.com) ;;
   *) fail "internal error: unexpected Cycode API URL." ;;
@@ -52,8 +53,9 @@ scan_root="$WORK_DIR/scan"
 dir="$scan_root"
 while :; do
   for n in .gitignore .cycodeignore; do
-    [ ! -e "$dir/$n" ] && [ ! -L "$dir/$n" ] \
-      || fail "the file $dir/$n can hide files from the scan. Remove it from the runner, or set RUNNER_TEMP to another folder."
+    if [ -e "$dir/$n" ] || [ -L "$dir/$n" ]; then
+      fail "the file $dir/$n can hide files from the scan. Remove it from the runner, or set RUNNER_TEMP to another folder."
+    fi
   done
   [ "$dir" != / ] || break
   dir="$(dirname "$dir")"

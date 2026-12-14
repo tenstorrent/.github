@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2016,SC2015,SC2329 # Single quotes hold JSON and Markdown, not expansions.
+# shellcheck disable=SC2016,SC2015 # Single quotes hold JSON and Markdown, not expansions.
 # Test helper for .github/workflows/package-publish-test.yml. Not used by the action.
 # Runs publish.sh with a fake curl (no Cloudsmith, no network). Checks:
 #   - each (file, distribution) pair: PUT to upload.cloudsmith.io with the
@@ -48,7 +48,7 @@ run_publish() {
   wdir="$work/w"
   rm -rf "$wdir"
   make_work "$wdir" "$rp"
-  [ -z "${BEFORE:-}" ] || "$BEFORE" "$wdir"
+  [ "${CHANGE_COPY:-}" != true ] || printf 'x' >>"$wdir/files/002/tool-1.0-1.x86_64.rpm"
   : >"$all"; : >"$out"; : >"$work/summary"
   reset_fake
   rc=0
@@ -122,8 +122,7 @@ run_publish FAKE_UPLOAD=refused
 expect_rc "upload no connection" 1
 expect_has "upload no connection" "cannot upload tool_1.0-1_amd64.deb to https://upload.cloudsmith.io (curl exit 7)"
 
-change_copy() { printf 'x' >>"$1/files/002/tool-1.0-1.x86_64.rpm"; }
-BEFORE=change_copy run_publish
+CHANGE_COPY=true run_publish
 expect_rc "changed copy" 1
 expect_has "changed copy" "the copy of tool-1.0-1.x86_64.rpm changed after the scan"
 [ "$(grep -c 'tool-1.0-1.x86_64.rpm' "$work/uploads" || true)" = 0 ] && ok || bad "changed copy: the changed file was uploaded"

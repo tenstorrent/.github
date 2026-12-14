@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2015,SC2016,SC2329 # ok never fails; backticks are Markdown; some functions run by name.
+# shellcheck disable=SC2015,SC2016 # ok never fails; backticks are Markdown.
 # Test helper for .github/workflows/package-publish-test.yml. Not used by the action.
 # Checks of unpack.py with crafted tar and cpio streams:
 #   - regular files and folders are written (mode 0600 / 0700); links,
@@ -191,7 +191,7 @@ run_chain() {
     bash "$action/prepare.sh" >>"$all" 2>&1 || rc=$?
   wdir="$(sed -n 's/^work-dir=//p' "$out")"
   if [ "$rc" -eq 0 ]; then
-    [ -z "${1:-}" ] || "$1" "$wdir"
+    [ "${1:-}" != change-copy ] || printf 'x' >>"$(jq -r '.files[] | select(.format == "deb") | .path' "$wdir/plan.json")"
     env -i PATH="$PATH" HOME="$work" WORK_DIR="$wdir" GITHUB_ACTION_PATH="$action" \
       GITHUB_OUTPUT="$out" GITHUB_STEP_SUMMARY="$work/summary" \
       bash "$action/unpack.sh" >>"$all" 2>&1 || rc=$?
@@ -212,8 +212,7 @@ grep -q postinst-marker-rpm "$rpm_dir/rpm-scripts.txt" 2>/dev/null && ok || bad 
 expect_has "real packages" "Unpacked demo_1.0-1_all.deb (data)"
 [[ "$(cat "$work/summary")" == *"| \`demo-1.0-1.noarch.rpm\` | payload |"* ]] && ok || bad "real packages: summary row missing"
 
-change_copy() { printf 'x' >>"$(jq -r '.files[] | select(.format == "deb") | .path' "$1/plan.json")"; }
-run_chain change_copy
+run_chain change-copy
 expect_rc "changed copy" 1
 expect_has "changed copy" "changed after the check"
 

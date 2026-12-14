@@ -46,8 +46,9 @@ load_plan
 org="$(jq -r .org "$PLAN")"
 repo="$(jq -r .repository "$PLAN")"
 republish="$(jq -r .republish "$PLAN")"
-[[ "$org" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$ ]] && [[ "$repo" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$ ]] \
-  || fail "internal error: the plan has no valid org or repository."
+if ! [[ "$org" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$ ]] || ! [[ "$repo" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$ ]]; then
+  fail "internal error: the plan has no valid org or repository."
+fi
 state="$WORK_DIR/publish-state.jsonl"
 : >"$state"
 

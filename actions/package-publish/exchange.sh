@@ -32,11 +32,13 @@ ISSUER='https://token.actions.githubusercontent.com'
 org="${PP_ORG:-}"
 service="${PP_SERVICE:-}"
 audience="${PP_AUDIENCE:-}"
-[[ "$org" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$ ]] && [[ "$service" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$ ]] \
-  || fail "internal error: the Cloudsmith org or service account is not valid."
+if ! [[ "$org" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$ ]] || ! [[ "$service" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$ ]]; then
+  fail "internal error: the Cloudsmith org or service account is not valid."
+fi
 [ -n "$audience" ] || fail "internal error: the OIDC audience is empty."
-[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] \
-  || fail "the job has no OIDC token. Add 'permissions: id-token: write' to this job."
+if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+  fail "the job has no OIDC token. Add 'permissions: id-token: write' to this job."
+fi
 
 # ── 1. OIDC token from GitHub ──────────────────────────────────────────────
 audience_q="$(printf '%s' "$audience" | jq -sRr @uri)"

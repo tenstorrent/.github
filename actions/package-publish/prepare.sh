@@ -36,8 +36,9 @@ NAME_RE='^[A-Za-z0-9][A-Za-z0-9._+~-]{0,199}\.(deb|rpm)$'
 # ── 1. Event ───────────────────────────────────────────────────────────────
 [ "${EVENT_NAME:-}" != pull_request_target ] \
   || fail "package-publish refuses the event pull_request_target: that event runs with secrets on code from a pull request. Publish from push, release, tag or workflow_dispatch runs."
-[ -n "${RUNNER_TEMP:-}" ] && [ -d "$RUNNER_TEMP" ] \
-  || fail "RUNNER_TEMP is not set or is not a folder. Run the action in a GitHub Actions job."
+if [ -z "${RUNNER_TEMP:-}" ] || [ ! -d "$RUNNER_TEMP" ]; then
+  fail "RUNNER_TEMP is not set or is not a folder. Run the action in a GitHub Actions job."
+fi
 
 # ── 2. Inputs ──────────────────────────────────────────────────────────────
 is_bool() { [ "$1" = true ] || [ "$1" = false ]; }
@@ -93,8 +94,9 @@ fi
 [[ "$audience" =~ ^[!-~]{1,255}$ ]] \
   || fail "oidc-audience must be 1 to 255 printable characters without blanks."
 
-[[ "${IN_SYNC_TIMEOUT:-}" =~ ^[0-9]{1,5}$ ]] && [ "$IN_SYNC_TIMEOUT" -ge 30 ] && [ "$IN_SYNC_TIMEOUT" -le 3600 ] \
-  || fail "sync-timeout-seconds must be a whole number from 30 to 3600, not '${IN_SYNC_TIMEOUT:-}'."
+if ! [[ "${IN_SYNC_TIMEOUT:-}" =~ ^[0-9]{1,5}$ ]] || [ "$IN_SYNC_TIMEOUT" -lt 30 ] || [ "$IN_SYNC_TIMEOUT" -gt 3600 ]; then
+  fail "sync-timeout-seconds must be a whole number from 30 to 3600, not '${IN_SYNC_TIMEOUT:-}'."
+fi
 
 # Cycode: the scan always runs. Sign-in with client ID and client secret.
 [ -n "${IN_CYCODE_CLIENT_ID:-}" ] \
