@@ -66,6 +66,8 @@ case "$(cat "$here/mode")" in
   noid) printf '{"scan_ids":[],"detections":[],"report_urls":[],"errors":[]}\n' ;;
   idstring) printf '{"scan_ids":"scan-1","detections":[],"report_urls":[],"errors":[]}\n' ;;
   idnumber) printf '{"scan_ids":[1],"detections":[],"report_urls":"https://app.cycode.com/r/1","errors":[]}\n' ;;
+  idcontrol) printf '{"scan_ids":["\\n"],"detections":[],"report_urls":[],"errors":[]}\n' ;;
+  idcolons) printf '{"scan_ids":["scan-1","::"],"detections":[],"report_urls":[],"errors":[]}\n' ;;
   found-and-error) printf '{"scan_ids":["scan-4"],"detections":[{"type":"secret","message":"m","detection_details":{"file_path":"%s/001-tool_1.0_amd64.deb/data/etc","file_name":"tool.conf","line":2}}],"report_urls":[],"errors":[{"code":"upload_error","message":"one batch failed"}]}\n' "$root" ;;
   nonobject) printf '{"scan_ids":["s"],"detections":["not an object"],"report_urls":[],"errors":[]}\n' ;;
   nulldets) printf '{"scan_ids":["s"],"detections":null,"report_urls":[],"errors":[]}\n' ;;
@@ -184,6 +186,18 @@ run_scan idnumber
 expect_rc "scan_ids not strings" 1
 expect_has "scan_ids not strings" "no valid scan_ids list"
 expect_not "scan_ids not strings" "Cycode report: h"
+
+# clean() removes control characters and '::'. An ID that is empty after
+# that proves no scan.
+run_scan idcontrol
+expect_rc "scan ID only a control character" 1
+expect_has "scan ID only a control character" "no valid scan_ids list"
+expect_outputs "scan ID only a control character" error 0
+
+run_scan idcolons
+expect_rc "scan ID only '::'" 1
+expect_has "scan ID only '::'" "no valid scan_ids list"
+expect_outputs "scan ID only '::'" error 0
 
 run_scan nonobject
 expect_rc "detection not an object" 1

@@ -15,10 +15,10 @@ cannot show that a scan ran. "clean" needs all of these:
   - no detection;
   - at least one scan ID.
 Anything else is "found" (detections) or "error". A detection that is not
-a JSON object, or scan_ids that is not a list of non-empty strings, is an
-error, not ignored. A finding never carries the
-secret value: only the package, the file in the package, the line and the
-type.
+a JSON object, or scan_ids that is not a list of non-empty strings (also
+after control characters and '::' are removed), is an error, not ignored.
+A finding never carries the secret value: only the package, the file in
+the package, the line and the type.
 """
 
 import json
@@ -131,8 +131,13 @@ def main(argv):
         else:
             messages.append("the scan result has no valid detections list")
         ids = r.get("scan_ids")
-        if isinstance(ids, list) and all(isinstance(i, str) and i for i in ids):
-            scan_ids.extend(clean(i, 80) for i in ids)
+        # Check the IDs after clean(): an ID that is only control
+        # characters or '::' becomes empty and proves no scan.
+        cleaned = None
+        if isinstance(ids, list) and all(isinstance(i, str) for i in ids):
+            cleaned = [clean(i, 80) for i in ids]
+        if cleaned is not None and all(cleaned):
+            scan_ids.extend(cleaned)
         else:
             messages.append("the scan result has no valid scan_ids list (a list of non-empty strings)")
         urls = r.get("report_urls")
