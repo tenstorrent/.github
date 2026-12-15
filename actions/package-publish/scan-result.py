@@ -15,7 +15,8 @@ cannot show that a scan ran. "clean" needs all of these:
   - no detection;
   - at least one scan ID.
 Anything else is "found" (detections) or "error". A detection that is not
-a JSON object is an error, not ignored. A finding never carries the
+a JSON object, or scan_ids that is not a list of non-empty strings, is an
+error, not ignored. A finding never carries the
 secret value: only the package, the file in the package, the line and the
 type.
 """
@@ -129,8 +130,14 @@ def main(argv):
                     messages.append("the scan result has a detection that is not an object")
         else:
             messages.append("the scan result has no valid detections list")
-        scan_ids.extend(clean(s, 80) for s in (r.get("scan_ids") or []) if s)
-        report_urls.extend(clean(u, 400) for u in (r.get("report_urls") or []) if u)
+        ids = r.get("scan_ids")
+        if isinstance(ids, list) and all(isinstance(i, str) and i for i in ids):
+            scan_ids.extend(clean(i, 80) for i in ids)
+        else:
+            messages.append("the scan result has no valid scan_ids list (a list of non-empty strings)")
+        urls = r.get("report_urls")
+        if isinstance(urls, list):
+            report_urls.extend(clean(u, 400) for u in urls if isinstance(u, str) and u)
 
     findings = [finding(d, scan_root) for d in detections]
     if findings:

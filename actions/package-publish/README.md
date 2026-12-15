@@ -123,7 +123,7 @@ from a pull request (also from a fork). Publish from `push` (branch or tag),
 
 | Input | Default | Description |
 | --- | --- | --- |
-| `files` | (required) | Paths or glob patterns, one per line, relative to the workspace. `**` matches folders at any depth. Each file must end in `.deb` or `.rpm` and have only letters, digits and `. _ + ~ -` in its name. A pattern that matches no file is an error. At most 100 files. |
+| `files` | (required) | Paths or glob patterns, one per line, relative to the workspace. Each file must be inside the workspace, also after symbolic links (an absolute path, a `../` path or a link to a file outside is refused). `**` matches folders at any depth. Each file must end in `.deb` or `.rpm` and have only letters, digits and `. _ + ~ -` in its name. A pattern that matches no file is an error. At most 100 files. |
 | `repository` | | Slug of the Cloudsmith repository, for example `example`. Required unless `scan-only`. |
 | `deb-distributions` | | Distributions for every `.deb` file: `<distro>/<version>`, one per line or separated by commas. For example `ubuntu/jammy`, `ubuntu/noble`, `any-distro/any-version`. Required when there is a `.deb` file (not for `scan-only`). |
 | `rpm-distributions` | | As above, for every `.rpm` file. For example `el/10`, `fedora/41`, `fedora/42`, `any-distro/any-version`. |
@@ -131,7 +131,7 @@ from a pull request (also from a fork). Publish from `push` (branch or tag),
 | `cloudsmith-org` | `tenstorrent` | Slug of the Cloudsmith org (workspace). |
 | `oidc-audience` | `https://github.com/tenstorrent` | Audience (`aud`) of the OIDC token for Cloudsmith. |
 | `republish` | `false` | `true`: a package with the same name and version replaces the one in the repository. `false`: it fails as a duplicate. |
-| `scan-only` | `false` | `true`: scan and publish nothing. Needs no Cloudsmith input and no `id-token: write`. |
+| `scan-only` | `false` | `true`: scan and publish nothing. Needs no Cloudsmith input. Needs `id-token: write` only for the Cycode OIDC sign-in (when `cycode-client-secret` is empty). |
 | `sync-timeout-seconds` | `600` | Time (30 to 3600) to wait until Cloudsmith has processed all packages. |
 | `cycode-client-id` | | Client ID of the Cycode service account. Always required (the scan cannot be turned off). From a secret or a variable. |
 | `cycode-client-secret` | | Client secret of the Cycode service account. Empty: OIDC sign-in to Cycode with the job's GitHub token (needs `id-token: write`). |

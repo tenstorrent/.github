@@ -8,8 +8,9 @@
 #   - the Cycode CLI "soft fail" (exit 0 with an auth_error, as the real CLI
 #     3.28.3 does with a wrong client secret) fails the step;
 #   - an error object, no output, a non-zero exit without findings, no
-#     scan ID, a detection that is not an object and a detections value that
-#     is not a list each fail the step;
+#     scan ID, scan_ids that is not a list of non-empty strings (a string
+#     would read as one ID per character), a detection that is not an
+#     object and a detections value that is not a list each fail the step;
 #   - the outputs status (clean, found, error) and findings (a count) are
 #     written on every exit; findings is 0 unless the status is found, and
 #     a finding with an error is found;
@@ -63,6 +64,8 @@ case "$(cat "$here/mode")" in
   nothing) ;;
   exit2) printf '{"scan_ids":["s"],"detections":[],"report_urls":[],"errors":[]}\n'; exit 2 ;;
   noid) printf '{"scan_ids":[],"detections":[],"report_urls":[],"errors":[]}\n' ;;
+  idstring) printf '{"scan_ids":"scan-1","detections":[],"report_urls":[],"errors":[]}\n' ;;
+  idnumber) printf '{"scan_ids":[1],"detections":[],"report_urls":"https://app.cycode.com/r/1","errors":[]}\n' ;;
   found-and-error) printf '{"scan_ids":["scan-4"],"detections":[{"type":"secret","message":"m","detection_details":{"file_path":"%s/001-tool_1.0_amd64.deb/data/etc","file_name":"tool.conf","line":2}}],"report_urls":[],"errors":[{"code":"upload_error","message":"one batch failed"}]}\n' "$root" ;;
   nonobject) printf '{"scan_ids":["s"],"detections":["not an object"],"report_urls":[],"errors":[]}\n' ;;
   nulldets) printf '{"scan_ids":["s"],"detections":null,"report_urls":[],"errors":[]}\n' ;;
@@ -171,6 +174,16 @@ run_scan noid
 expect_rc "no scan ID" 1
 expect_has "no scan ID" "reported no scan ID"
 expect_outputs "no scan ID" error 0
+
+run_scan idstring
+expect_rc "scan_ids a string" 1
+expect_has "scan_ids a string" "no valid scan_ids list"
+expect_outputs "scan_ids a string" error 0
+
+run_scan idnumber
+expect_rc "scan_ids not strings" 1
+expect_has "scan_ids not strings" "no valid scan_ids list"
+expect_not "scan_ids not strings" "Cycode report: h"
 
 run_scan nonobject
 expect_rc "detection not an object" 1

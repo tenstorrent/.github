@@ -428,9 +428,11 @@ class Unpacker:
         name = parts[-1]
         if is_single_gz(name) and size <= GZ_IN_MAX:
             data = b"".join(chunks_of(stream, size))
+            # The first pass counts the unpacked bytes; the second pass
+            # unpacks the same bytes again, so it does not count them.
             if gunzip_ok(data, self.add_processed):
                 self.gunzipped += 1
-                self.emit(parts[:-1] + [name + b"~gunzip"], inflate(data, self.add_processed), derived=True)
+                self.emit(parts[:-1] + [name + b"~gunzip"], inflate(data, lambda n: None), derived=True)
                 return
             self.archive_count += 1
             self.listed(self.archives, os.fsdecode(b"/".join(parts)))

@@ -6,6 +6,8 @@
 #     workflow_run refused) and
 #     each input rule, each with its own message;
 #   - globs ('**'), no match, duplicate names, extensions, first bytes;
+#   - files only inside the workspace: an absolute path, a '../' path and a
+#     symbolic link to a file outside are refused; a link inside is read;
 #   - per-format distributions: each file to each distribution of its format;
 #   - copies in a private work folder with the SHA-256 of each copy;
 #   - scan-only needs no Cloudsmith input and no OIDC;
@@ -27,6 +29,11 @@ make_deb "$ws/other/tool_1.0-1_amd64.deb"
 printf 'not a package\n' >"$ws/out/fake_1.0_amd64.deb"
 make_deb "$ws/out/bad name.deb"
 printf 'x' >"$ws/out/tool.tar.gz"
+mkdir -p "$work/outside" "$ws/links"
+make_deb "$work/outside/away_1.0_all.deb"
+ln -s "$work/outside/away_1.0_all.deb" "$ws/links/away_1.0_all.deb"
+ln -s ../out/deb/tool_1.0-1_amd64.deb "$ws/links/inside_1.0_all.deb"
+ln -s "$work/outside/missing_1.0_all.deb" "$ws/links/broken_1.0_all.deb"
 
 # Stubs for the unpack tools, so that the tool check passes on any host.
 for t in dpkg-deb rpm2cpio rpm; do
@@ -172,6 +179,18 @@ expect_fail "other cycode url" "cycode-api-url must be" IN_CYCODE_API_URL=https:
 
 # ── Files ──────────────────────────────────────────────────────────────────
 expect_fail "no files" "files is empty" IN_FILES=
+
+# Package files only inside the workspace.
+expect_fail "absolute path outside" "is outside the workspace" IN_FILES="$work/outside/away_1.0_all.deb" IN_RPM_DISTRIBUTIONS=
+expect_fail "../ path outside" "files: '../outside/away_1.0_all.deb' is outside the workspace" IN_FILES='../outside/away_1.0_all.deb' IN_RPM_DISTRIBUTIONS=
+expect_fail "link to outside" "files: 'links/away_1.0_all.deb' is outside the workspace" IN_FILES='links/away_1.0_all.deb' IN_RPM_DISTRIBUTIONS=
+[ ! -d "$wdir/files/001" ] && ok || bad "link to outside: the file was copied"
+expect_fail "broken link" "does not exist or is a broken symbolic link" IN_FILES='links/broken_1.0_all.deb' IN_RPM_DISTRIBUTIONS=
+run_prepare IN_FILES='links/inside_1.0_all.deb' IN_RPM_DISTRIBUTIONS=
+expect_rc "link inside" 0
+[ "$(jq -r '.files[0].name' "$wdir/plan.json" 2>/dev/null)" = inside_1.0_all.deb ] \
+  && [ "$(jq -r '.files[0].sha256' "$wdir/plan.json" 2>/dev/null)" = "$(sum256 "$ws/out/deb/tool_1.0-1_amd64.deb")" ] \
+  && ok || bad "link inside: not copied from the link target"
 expect_fail "no match" "no file matches 'dist/*.deb'" IN_FILES='dist/*.deb'
 expect_fail "no match literal" "no file matches 'out/missing.deb'" IN_FILES='out/missing.deb'
 expect_fail "wrong extension" "must end in .deb or .rpm" IN_FILES=out/tool.tar.gz

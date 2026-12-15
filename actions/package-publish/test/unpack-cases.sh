@@ -14,8 +14,8 @@
 #     listed as not scanned;
 #   - text that is not UTF-8 (Latin-1, UTF-16 with a BOM) is written as
 #     UTF-8; valid UTF-8 stays the same;
-#   - the 8 GiB limit counts all bytes read and unpacked (tested with a
-#     lower limit);
+#   - the 8 GiB limit counts all bytes read and unpacked, unpacked .gz data
+#     one time (tested with a lower limit);
 #   - a single .gz file is unpacked; a broken or too large .gz and other
 #     archives are written as they are and listed;
 #   - a broken or cut stream, a wrong cpio magic, and data after the end of
@@ -167,6 +167,7 @@ open(os.path.join(work, "junk.ar"), "wb").write(ar(ok_members) + b"junk")
 # not written, and a small .gz that unpacks to 4 MB.
 tar(os.path.join(work, "capbin.tar"), [("./big.bin", "file", b"\x00" * 6_000_000)])
 tar(os.path.join(work, "capgz.tar"), [("./big.txt.gz", "file", gzip.compress(b"a" * 4_000_000))])
+tar(os.path.join(work, "capgz-ok.tar"), [("./mid.txt.gz", "file", gzip.compress(b"a" * 2_000_000))])
 open(os.path.join(work, "header-ff.txt"), "wb").write(b"Name        : demo\nSummary     : caf\xff HEADER-FF-MARKER\n")
 
 # A GNU sparse member: 512 bytes of data at offset 10 GiB, so tarfile would
@@ -325,6 +326,9 @@ expect_rc "byte limit, .gz" 3
 expect_has "byte limit, .gz" "unpacks to more than 3000000 bytes"
 limited "$work/two.tar" "$work/t10"
 expect_rc "byte limit, small archive" 0
+limited "$work/capgz-ok.tar" "$work/t12"
+expect_rc "byte limit, .gz counted once" 0
+[ "$(jq .processed "$work/t12.json" 2>/dev/null)" -lt 2100000 ] 2>/dev/null && ok || bad "byte limit, .gz counted once: processed is $(jq .processed "$work/t12.json" 2>/dev/null)"
 
 unpack rpm-header "$work/header-latin1.txt" "$work/h1"
 expect_rc "rpm header" 0

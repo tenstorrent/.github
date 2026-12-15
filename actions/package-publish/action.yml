@@ -13,7 +13,8 @@ inputs:
     description: >-
       The package files: paths or glob patterns, one per line, relative to the
       workspace. `**` matches folders at any depth. Each file must end in
-      `.deb` or `.rpm`. A pattern that matches no file is an error.
+      `.deb` or `.rpm` and be inside the workspace (also after symbolic
+      links). A pattern that matches no file is an error.
     required: true
   repository:
     description: >-
@@ -62,8 +63,10 @@ inputs:
     default: "false"
   scan-only:
     description: >-
-      `true`: scan the files and publish nothing. No OIDC token and no
-      Cloudsmith input is needed. `false` (default): scan, then publish.
+      `true`: scan the files and publish nothing. No Cloudsmith input is
+      needed. The job needs `permissions: id-token: write` only for the
+      Cycode OIDC sign-in (when cycode-client-secret is empty). `false`
+      (default): scan, then publish.
     required: false
     default: "false"
   sync-timeout-seconds:

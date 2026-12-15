@@ -129,7 +129,9 @@ esac
 
 # ── 3. Package files ───────────────────────────────────────────────────────
 # Patterns are relative to the workspace. '**' matches folders at any depth.
+# Every file must be inside the workspace, also after symbolic links.
 [ -z "${GITHUB_WORKSPACE:-}" ] || cd "$GITHUB_WORKSPACE"
+ws_real="$(realpath -e -- "$(pwd)")" || fail "cannot read the real path of the workspace $(pwd)."
 shopt -s nullglob globstar
 files=()
 pattern_count=0
@@ -169,12 +171,17 @@ seen_names=" " seen_paths=$'\n'
 entries="$work/entries.jsonl"
 : >"$entries"
 for f in "${files[@]}"; do
-  real="$(realpath -- "$f" 2>/dev/null || printf '%s' "$f")"
+  real="$(realpath -e -- "$f" 2>/dev/null)" \
+    || fail "files: '$f' does not exist or is a broken symbolic link."
+  case "$real" in
+    "$ws_real"/*) ;;
+    *) fail "files: '$f' is outside the workspace $ws_real (its real path is '$real'). The action reads package files only inside the workspace, also through symbolic links. Build or copy the packages into the workspace." ;;
+  esac
   # The same file from two patterns: one entry.
   [[ "$seen_paths" != *$'\n'"$real"$'\n'* ]] || continue
   seen_paths+="$real"$'\n'
-  [ -f "$f" ] || fail "files: '$f' is not a regular file."
-  [ -r "$f" ] || fail "files: '$f' cannot be read."
+  [ -f "$real" ] || fail "files: '$f' is not a regular file."
+  [ -r "$real" ] || fail "files: '$f' cannot be read."
   name="$(basename -- "$f")"
   [[ "$name" =~ $NAME_RE ]] \
     || fail "files: the name '$name' is not accepted. The name must end in .deb or .rpm (lower case) and have only letters, digits and . _ + ~ -."
@@ -182,13 +189,13 @@ for f in "${files[@]}"; do
     || fail "files: two files have the name '$name'. Cloudsmith keeps one file per name: give each file once."
   seen_names+="$name "
   format="${name##*.}"
-  [ -s "$f" ] || fail "files: '$f' is empty."
+  [ -s "$real" ] || fail "files: '$f' is empty."
   if [ "$format" = deb ]; then
-    [ "$(head -c 8 -- "$f" | od -An -tx1 | tr -d ' \n')" = 213c617263683e0a ] \
+    [ "$(head -c 8 -- "$real" | od -An -tx1 | tr -d ' \n')" = 213c617263683e0a ] \
       || fail "files: '$f' is not a Debian package (no ar header)."
     deb_count=$((deb_count + 1))
   else
-    [ "$(head -c 4 -- "$f" | od -An -tx1 | tr -d ' \n')" = edabeedb ] \
+    [ "$(head -c 4 -- "$real" | od -An -tx1 | tr -d ' \n')" = edabeedb ] \
       || fail "files: '$f' is not an RPM package (no RPM lead)."
     rpm_count=$((rpm_count + 1))
   fi
@@ -197,7 +204,7 @@ for f in "${files[@]}"; do
   id="$(printf '%03d' "$index")"
   mkdir -m 700 "$work/files/$id"
   copy="$work/files/$id/$name"
-  cp -- "$f" "$copy"
+  cp -- "$real" "$copy"
   chmod 600 "$copy"
   sha="$(sha256_of "$copy")"
   size="$(wc -c <"$copy" | tr -d ' ')"
