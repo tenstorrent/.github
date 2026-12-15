@@ -10,8 +10,8 @@
 #   - copies in a private work folder with the SHA-256 of each copy;
 #   - scan-only needs no Cloudsmith input and no OIDC;
 #   - Cycode sign-in: client secret, or (secret empty) OIDC with the audience
-#     cycode-oidc-audience; OIDC sign-in needs id-token: write, also in
-#     scan-only mode;
+#     cycode-oidc-audience, which must differ from oidc-audience; OIDC
+#     sign-in needs id-token: write, also in scan-only mode;
 #   - a missing tool (rpm2cpio) and a missing id-token permission;
 #   - the script makes no network request (the fake curl is never called).
 set -euo pipefail
@@ -135,6 +135,12 @@ expect_fail "cycode oidc, no id-token" "Add 'permissions: id-token: write' to th
   IN_CYCODE_SECRET_SET=false ACTIONS_ID_TOKEN_REQUEST_URL=
 expect_fail "cycode oidc, bad audience" "cycode-oidc-audience must be" IN_CYCODE_SECRET_SET=false 'IN_CYCODE_OIDC_AUDIENCE=a b'
 expect_fail "cycode oidc, empty audience" "cycode-oidc-audience must be" IN_CYCODE_SECRET_SET=false IN_CYCODE_OIDC_AUDIENCE=
+expect_fail "cycode oidc, same audience as Cloudsmith" "cycode-oidc-audience and oidc-audience are both 'https://github.com/tenstorrent'" \
+  IN_CYCODE_SECRET_SET=false IN_CYCODE_OIDC_AUDIENCE=https://github.com/tenstorrent
+expect_fail "cycode oidc, same audience, scan-only" "must have different audiences" \
+  IN_CYCODE_SECRET_SET=false IN_CYCODE_OIDC_AUDIENCE=cycode IN_OIDC_AUDIENCE=cycode IN_SCAN_ONLY=true IN_REPOSITORY= IN_SERVICE_ACCOUNT= IN_DEB_DISTRIBUTIONS= IN_RPM_DISTRIBUTIONS=
+run_prepare IN_CYCODE_OIDC_AUDIENCE=https://github.com/tenstorrent
+expect_rc "secret sign-in, cycode audience not used" 0
 
 # ── Runner and event ───────────────────────────────────────────────────────
 expect_fail "Windows runner" "runs only on Linux runners (this runner: Windows)" RUNNER_OS=Windows

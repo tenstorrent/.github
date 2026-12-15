@@ -91,7 +91,7 @@ inputs:
     description: >-
       Audience (aud) of the GitHub OIDC token for the Cycode sign-in. Used
       only when cycode-client-secret is empty. Must match the audience of
-      the Cycode service account.
+      the Cycode service account, and must differ from oidc-audience.
     required: false
     default: cycode
   cycode-api-url:

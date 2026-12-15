@@ -1,7 +1,8 @@
 # package-publish
 
-Status: **not released, not proven live.** There is no release tag yet. See
-[What is proven](#what-is-proven-and-what-is-not).
+Status: **not released.** There is no release tag yet. One live test run
+passed (Cycode OIDC sign-in, publish to the Cloudsmith repository `testing`).
+See [What is proven](#what-is-proven-and-what-is-not).
 
 Scans Linux packages (`.deb`, `.rpm`) for secrets with the Cycode CLI. Only
 when every file passes, it publishes them to Cloudsmith. The action signs in
@@ -134,7 +135,7 @@ from a pull request (also from a fork). Publish from `push` (branch or tag),
 | `sync-timeout-seconds` | `600` | Time (30 to 3600) to wait until Cloudsmith has processed all packages. |
 | `cycode-client-id` | | Client ID of the Cycode service account. Always required (the scan cannot be turned off). From a secret or a variable. |
 | `cycode-client-secret` | | Client secret of the Cycode service account. Empty: OIDC sign-in to Cycode with the job's GitHub token (needs `id-token: write`). |
-| `cycode-oidc-audience` | `cycode` | Audience (`aud`) of the GitHub OIDC token for the Cycode sign-in. Used only when `cycode-client-secret` is empty. Must match the Cycode service account. |
+| `cycode-oidc-audience` | `cycode` | Audience (`aud`) of the GitHub OIDC token for the Cycode sign-in. Used only when `cycode-client-secret` is empty. Must match the Cycode service account, and must differ from `oidc-audience`. |
 | `cycode-api-url` | `https://api.cycode.com` | `https://api.cycode.com` (US tenant) or `https://api.eu.cycode.com` (EU tenant). No other value. |
 
 Why two distribution inputs: the distribution names of the two formats are
@@ -186,7 +187,11 @@ workflow.
      - `job_workflow_ref`: for example
        `tenstorrent/tt-metal/.github/workflows/release.yml@refs/heads/main`
        (for a tag push, the ref part is the tag)
-     - `aud`: `https://github.com/tenstorrent` (or the value of `oidc-audience`)
+     - `aud`: `https://github.com/tenstorrent` (or the value of
+       `oidc-audience`). Always require `aud`. The Cycode service account
+       must require its own, other `aud` (see below): then a token for
+       one service is not valid at the other. The action refuses the same
+       value for `oidc-audience` and `cycode-oidc-audience`.
      - optional `ref` (for example `refs/heads/main`) or `environment`.
      Check in Cloudsmith whether a claim value can be a pattern (for example
      for many tags). This README does not assume it.
@@ -196,9 +201,10 @@ When the exchange fails, the job summary shows the claim values of that run.
 Give them to the Cloudsmith admin.
 
 The test workflow in `tenstorrent/scratch-package-publish`
-(`.github/workflows/publish-test.yml`) publishes to the private repository
-`example` with the service account `gha-package-publish-test`. A run on
-`main` (push or manual run) has these claims:
+(`.github/workflows/publish-test.yml`) publishes test packages (names
+`scratch-test-*`) to the public repository `testing` with the service
+account `tt-github-action`. Its OIDC provider requires `repository` and
+`repository_owner`. A run on `main` (push or manual run) has these claims:
 
 | Claim | Value |
 | --- | --- |
@@ -227,8 +233,10 @@ sign-in modes:
   | Claim `repository_owner` | `tenstorrent` |
   | Claim `repository` | `tenstorrent/<repository>` (the calling repository) |
 
-  More claims (for example `ref` or `job_workflow_ref`) make the rule
-  tighter. Store only the client ID (a secret or a variable). The job needs
+  Always require the `aud` claim, with a value that differs from the
+  Cloudsmith audience: then a token for Cloudsmith is not valid at Cycode,
+  and the reverse. More claims (for example `ref` or `job_workflow_ref`)
+  make the rule tighter. Store only the client ID (a secret or a variable). The job needs
   `permissions: id-token: write`. When Cycode refuses the token, the log of
   the scan step shows the claims of the token (not the token).
 
@@ -329,6 +337,13 @@ Limits. Read these before you trust a clean result:
 - Files named `.gitignore` or `.cycodeignore`, and folders named `.git` or
   `.cycode`, get the suffix `~package-publish`. Then a package cannot hide
   its own files from the scan, and the content of these files is scanned.
+- **OIDC sign-in and long scans.** In OIDC mode, the CLI exchanges the
+  GitHub token for a Cycode access token at the start. If a scan lasts
+  longer than that access token, the CLI asks again with the same GitHub
+  token, which can have ended by then (GitHub tokens are valid for a short
+  time). Then the scan fails with an auth error, and the action stops (fail
+  closed). Run the job again, or use the client-secret mode for very large
+  scans.
 - The scan finds secrets only. It does not look for malware or
   vulnerabilities.
 - **The Cycode CLI sends the content of the scanned files to Cycode.**
@@ -391,7 +406,31 @@ processed before. Split a very large publish into more jobs.
 
 ## What is proven and what is not
 
-Proven (offline, in `.github/workflows/package-publish-test.yml` and on
+Proven live, in run
+[49430733963](https://github.com/tenstorrent/scratch-package-publish/actions/runs/49430733963)
+of `tenstorrent/scratch-package-publish` (GitHub-hosted `ubuntu-24.04`,
+2026-12-15). The run used the **Cycode OIDC sign-in** (the repository has no
+secret `CYCODE_CLIENT_SECRET`; each job log has the line `Cycode sign-in
+with OIDC: client ID and the job's OIDC token (iss=..., aud=cycode, ...)`):
+
+- Cycode OIDC sign-in with a real service account (issuer, `aud` `cycode`,
+  claims `repository_owner` and `repository`).
+- Real Cycode scans: a clean result with a scan ID, and real findings that
+  stop the action (`scan-status` `found`). A private key made at run time
+  was found in each of these places: a small `.pem` file, only piece 2 of a
+  7 MB UTF-8 text file (`~part-002`), a single `.gz` file (`~gunzip`), and
+  the `%changelog` of an `.rpm` (`header/rpm-header.txt`).
+- A Latin-1 file and a UTF-16 file with a BOM in every package did not stop
+  the scan.
+- The Cloudsmith OIDC exchange (provider with the claims `repository` and
+  `repository_owner`), the upload with `Content-Sha256` and the header
+  `X-Api-Key: Bearer <token>`, `validate-upload`, the create request, the
+  status wait, and the output `published`: one `.deb` to `ubuntu/jammy` and
+  `ubuntu/noble`, one `.rpm` to `el/10`, all `Completed` in Cloudsmith.
+- `scan-only` with OIDC sign-in publishes nothing.
+- No token and no key text is in the job logs.
+
+Proven offline (in `.github/workflows/package-publish-test.yml` and on
 Ubuntu 22.04 and 24.04 containers):
 
 - Input checks, glob rules, the plan, and the copies with their SHA-256.
@@ -417,26 +456,22 @@ Ubuntu 22.04 and 24.04 containers):
 - The OIDC exchange and the publish requests with a fake `curl`: URLs,
   bodies, headers, masks, the order (all checks before the first create),
   a failed create after other creates, a 4xx status answer, and the outputs.
+- Both Cycode sign-in modes with a fake CLI and a fake token service.
 
 Not proven yet:
 
-- A real Cycode scan with valid credentials, and a real finding.
-- The Cycode OIDC sign-in with a real token (tested only with a fake CLI and
-  a fake token service; the variable names are from the CLI 3.28.3 source).
-- The real Cloudsmith OIDC exchange: no OIDC provider exists in the
-  `tenstorrent` org yet.
-- The real upload to `upload.cloudsmith.io` with `Content-Sha256` and the
-  header `X-Api-Key: Bearer <OIDC token>`, `validate-upload`, the create
-  request and the status answers. These follow the Cloudsmith
-  documentation and the Cloudsmith CLI 1.32.3 source. (The CLI itself sends
-  an OIDC token as `Authorization: Bearer`. The Cloudsmith documentation
-  shows `X-Api-Key: Bearer`. The action uses the documented form.)
+- The Cycode client-secret mode against the real Cycode service (the live
+  run used OIDC).
+- Failure paths against the real services: Cycode refusing an OIDC token,
+  a duplicate package without `republish`, a Cloudsmith token that ends
+  after 2 hours, a Cycode access token that ends during a long OIDC scan.
 - Whether a claim value in Cloudsmith can be a pattern.
 - A self-hosted runner, and a job that runs in a container.
 - Packages with very many files or very large files.
 
 The live test is `publish-test.yml` in `tenstorrent/scratch-package-publish`.
-It needs the Cloudsmith setup above and the Cycode secrets.
+It needs the Cloudsmith setup above and the Cycode client ID. Delete its
+test packages in `testing` after a run.
 
 ## Maintaining
 

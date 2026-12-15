@@ -118,6 +118,9 @@ fi
 cycode_audience="${IN_CYCODE_OIDC_AUDIENCE:-}"
 [[ "$cycode_audience" =~ ^[!-~]{1,255}$ ]] \
   || fail "cycode-oidc-audience must be 1 to 255 printable characters without blanks."
+# Two services, two audiences: a token for one must not be valid at the other.
+[ "$cycode_auth" = secret ] || [ "$cycode_audience" != "$audience" ] \
+  || fail "cycode-oidc-audience and oidc-audience are both '$audience'. The OIDC token for Cycode and the one for Cloudsmith must have different audiences, so that a token for one service is not valid at the other. Keep the defaults (cycode and https://github.com/tenstorrent) or set two different values."
 case "${IN_CYCODE_API_URL:-}" in
   https://api.cycode.com) cycode_app_url=https://app.cycode.com ;;
   https://api.eu.cycode.com) cycode_app_url=https://app.eu.cycode.com ;;
