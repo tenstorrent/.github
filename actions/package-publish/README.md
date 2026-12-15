@@ -1,8 +1,9 @@
 # package-publish
 
-Status: **not released.** There is no release tag yet. One live test run
-passed (Cycode OIDC sign-in, publish to the Cloudsmith repository `testing`).
-See [What is proven](#what-is-proven-and-what-is-not).
+Pin the action to its release tag. The current release is
+`package-publish-v1.0.0`. The section [Releases](#releases) tells why this is
+safe. Never pin a branch name such as `@main`. See also
+[What is proven](#what-is-proven-and-what-is-not).
 
 Scans Linux packages (`.deb`, `.rpm`) for secrets with the Cycode CLI. Only
 when every file passes, it publishes them to Cloudsmith. The action signs in
@@ -55,9 +56,7 @@ jobs:
       - run: make packages # writes build/*.deb and build/*.rpm
 
       - id: publish
-        # No release yet. After the first release, pin the release tag,
-        # for example @package-publish-v1.0.0.
-        uses: tenstorrent/.github/actions/package-publish@<ref>
+        uses: tenstorrent/.github/actions/package-publish@package-publish-v1.0.0
         with:
           files: |
             build/*.deb
@@ -84,7 +83,7 @@ makes two packages and each `.rpm` file makes one.
 Scan only (for example on pull requests, with no publish):
 
 ```yaml
-      - uses: tenstorrent/.github/actions/package-publish@<ref>
+      - uses: tenstorrent/.github/actions/package-publish@package-publish-v1.0.0
         with:
           files: build/*.deb
           scan-only: "true"
@@ -103,7 +102,7 @@ at Cycode. The job needs `id-token: write`, also with `scan-only`. See
       contents: read
       id-token: write # Cycode sign-in (and Cloudsmith, when it publishes)
     steps:
-      - uses: tenstorrent/.github/actions/package-publish@<ref>
+      - uses: tenstorrent/.github/actions/package-publish@package-publish-v1.0.0
         with:
           files: build/*.deb
           scan-only: "true"
@@ -406,15 +405,23 @@ processed before. Split a very large publish into more jobs.
 
 ## What is proven and what is not
 
-Proven live, in run
-[49430733963](https://github.com/tenstorrent/scratch-package-publish/actions/runs/49430733963)
-of `tenstorrent/scratch-package-publish` (GitHub-hosted `ubuntu-24.04`,
-2026-12-15). The run used the **Cycode OIDC sign-in** (the repository has no
-secret `CYCODE_CLIENT_SECRET`; each job log has the line `Cycode sign-in
-with OIDC: client ID and the job's OIDC token (iss=..., aud=cycode, ...)`):
+Proven live, in three runs of `tenstorrent/scratch-package-publish`
+(GitHub-hosted `ubuntu-24.04`, 2026-12-15). Each run had the same 6 jobs,
+and all jobs passed:
 
-- Cycode OIDC sign-in with a real service account (issuer, `aud` `cycode`,
-  claims `repository_owner` and `repository`).
+| Run | Action ref | Cycode service account |
+|---|---|---|
+| [49430733963](https://github.com/tenstorrent/scratch-package-publish/actions/runs/49430733963) | branch, commit `4f0c439` | one repository (claims `repository_owner` and `repository`) |
+| [49434323284](https://github.com/tenstorrent/scratch-package-publish/actions/runs/49434323284) | branch, commit `1573086` | all repositories (claim `repository_owner` only) |
+| [49436755100](https://github.com/tenstorrent/scratch-package-publish/actions/runs/49436755100) | `@package-publish-v1.0.0` (commit `9a8a5ae`) | all repositories (claim `repository_owner` only) |
+
+All runs used the **Cycode OIDC sign-in** (no secret
+`CYCODE_CLIENT_SECRET`; each job log has the line `Cycode sign-in with OIDC:
+client ID and the job's OIDC token (iss=..., aud=cycode, ...)`). They prove:
+
+- Cycode OIDC sign-in with a real service account (issuer, `aud` `cycode`),
+  both for a service account of one repository and for a service account of
+  all repositories of the organization.
 - Real Cycode scans: a clean result with a scan ID, and real findings that
   stop the action (`scan-status` `found`). A private key made at run time
   was found in each of these places: a small `.pem` file, only piece 2 of a
@@ -473,6 +480,35 @@ The live test is `publish-test.yml` in `tenstorrent/scratch-package-publish`.
 It needs the Cloudsmith setup above and the Cycode client ID. Delete its
 test packages in `testing` after a run.
 
+## Releases
+
+Each release has a tag with the action name as prefix:
+`package-publish-vX.Y.Z`. The repository holds several actions, so the
+prefix is needed. There is no moving major tag such as `v1`.
+
+Pin the release tag. Do not pin a branch name such as `@main`: a branch
+moves.
+
+```yaml
+uses: tenstorrent/.github/actions/package-publish@package-publish-v1.0.0
+```
+
+Pinning the tag is safe because releases of this repository are immutable. A
+release tag cannot be moved or deleted, so the tag always names the same code.
+
+Use the tag of the action that you call. A tag of another action in this
+repository (for example `vault-secrets-vX.Y.Z`) is not a release of this
+action.
+
+Current release: [`package-publish-v1.0.0`](https://github.com/tenstorrent/.github/releases/tag/package-publish-v1.0.0). New releases are listed on the [Releases page](https://github.com/tenstorrent/.github/releases).
+To see the commit of a release, run
+`gh api repos/tenstorrent/.github/commits/package-publish-v1.0.0 --jq .sha`.
+This gives the commit also when the tag is an annotated tag.
+
+| Release | Commit |
+|---|---|
+| `package-publish-v1.0.0` | `9a8a5ae8146de1994a25301ea4946aae13948a7a` |
+
 ## Maintaining
 
 - **Update the Cycode CLI:** change the version in the command in the
@@ -484,4 +520,6 @@ test packages in `testing` after a run.
   `static`, `prepare`, `unpack`, `scan`, `exchange` and `publish`. They need
   Linux with bash 4 or newer, `python3`, `jq`, `dpkg-deb`, `rpmbuild` (Ubuntu
   package `rpm`) and `ruby` (static checks).
-- **Releases:** tags `package-publish-vX.Y.Z`. There is no release yet.
+- **Releases:** tags `package-publish-vX.Y.Z`, see [Releases](#releases).
+  Update this README (current release, the table of releases) after the
+  release is published.
