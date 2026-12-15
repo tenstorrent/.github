@@ -91,7 +91,27 @@ Scan only (for example on pull requests, with no publish):
           cycode-client-secret: ${{ secrets.CYCODE_CLIENT_SECRET }}
 ```
 
-A pull request from a fork gets no secrets, so the scan fails there.
+Cycode sign-in with OIDC (no client secret). Leave `cycode-client-secret`
+empty: the action asks GitHub for a second OIDC token, with the audience
+`cycode-oidc-audience` (default `cycode`), and the Cycode CLI exchanges it
+at Cycode. The job needs `id-token: write`, also with `scan-only`. See
+[Setup in Cycode](#setup-in-cycode).
+
+```yaml
+    permissions:
+      contents: read
+      id-token: write # Cycode sign-in (and Cloudsmith, when it publishes)
+    steps:
+      - uses: tenstorrent/.github/actions/package-publish@<ref>
+        with:
+          files: build/*.deb
+          scan-only: "true"
+          cycode-client-id: ${{ vars.CYCODE_CLIENT_ID }}
+          # No cycode-client-secret: OIDC sign-in.
+```
+
+A pull request from a fork gets no secrets and no `id-token: write`, so the
+scan fails there.
 
 The action refuses the events `pull_request_target` and `workflow_run`. Both
 run with the secrets of the repository, and both can run code or use files
@@ -112,8 +132,9 @@ from a pull request (also from a fork). Publish from `push` (branch or tag),
 | `republish` | `false` | `true`: a package with the same name and version replaces the one in the repository. `false`: it fails as a duplicate. |
 | `scan-only` | `false` | `true`: scan and publish nothing. Needs no Cloudsmith input and no `id-token: write`. |
 | `sync-timeout-seconds` | `600` | Time (30 to 3600) to wait until Cloudsmith has processed all packages. |
-| `cycode-client-id` | | Client ID of the Cycode service account. Always required. |
-| `cycode-client-secret` | | Client secret of the Cycode service account. Required now (see below). |
+| `cycode-client-id` | | Client ID of the Cycode service account. Always required (the scan cannot be turned off). From a secret or a variable. |
+| `cycode-client-secret` | | Client secret of the Cycode service account. Empty: OIDC sign-in to Cycode with the job's GitHub token (needs `id-token: write`). |
+| `cycode-oidc-audience` | `cycode` | Audience (`aud`) of the GitHub OIDC token for the Cycode sign-in. Used only when `cycode-client-secret` is empty. Must match the Cycode service account. |
 | `cycode-api-url` | `https://api.cycode.com` | `https://api.cycode.com` (US tenant) or `https://api.eu.cycode.com` (EU tenant). No other value. |
 
 Why two distribution inputs: the distribution names of the two formats are
@@ -122,12 +143,14 @@ let one call publish both formats, and each file goes only to the
 distributions of its format. The file names do not show the distribution, so
 the caller must name them.
 
-Cycode sign-in with OIDC: the Cycode CLI 3.28.3 can sign in with a client ID
-and an OIDC token (`CYCODE_ID_TOKEN`) instead of a client secret. A later
-release can add this with a new input. Then `cycode-client-secret` becomes
-optional, and calls that set it keep working. For this reason
-`cycode-client-secret` is not marked `required` in `action.yml`; the
-`prepare` step checks it.
+Cycode sign-in: with `cycode-client-secret` set, the CLI signs in with the
+client ID and the client secret. With it empty, the CLI signs in with the
+client ID and a GitHub OIDC token of the job (`CYCODE_CLIENT_ID` and
+`CYCODE_ID_TOKEN`, Cycode CLI 3.8.0 and later). This token is a second token,
+separate from the Cloudsmith token, with the audience
+`cycode-oidc-audience`. It is masked, and it is only in the environment of
+the CLI, never in argv, a file or the log. The scan stays fail closed in both
+modes: a sign-in error (the CLI exits 0 with `auth_error`) stops the action.
 
 ## Outputs
 
@@ -188,10 +211,26 @@ The test workflow in `tenstorrent/scratch-package-publish`
 
 ## Setup in Cycode
 
-Make a Cycode service account with secret scanning, and store its client ID
-and client secret as secrets of the calling repository (for example
-`CYCODE_CLIENT_ID` and `CYCODE_CLIENT_SECRET`). For an EU tenant, set
-`cycode-api-url: https://api.eu.cycode.com`.
+Make a Cycode service account that can run secret scans. For an EU tenant,
+set `cycode-api-url: https://api.eu.cycode.com`. Then use one of the two
+sign-in modes:
+
+- **Client secret:** store the client ID and the client secret as secrets of
+  the calling repository (for example `CYCODE_CLIENT_ID` and
+  `CYCODE_CLIENT_SECRET`).
+- **OIDC (no stored secret):** in the service account, enable OIDC with:
+
+  | Field | Value |
+  | --- | --- |
+  | Issuer (`iss`) | `https://token.actions.githubusercontent.com` |
+  | Audience (`aud`) | `cycode` (or the value of `cycode-oidc-audience`) |
+  | Claim `repository_owner` | `tenstorrent` |
+  | Claim `repository` | `tenstorrent/<repository>` (the calling repository) |
+
+  More claims (for example `ref` or `job_workflow_ref`) make the rule
+  tighter. Store only the client ID (a secret or a variable). The job needs
+  `permissions: id-token: write`. When Cycode refuses the token, the log of
+  the scan step shows the claims of the token (not the token).
 
 ## Runner requirements
 
@@ -343,10 +382,10 @@ processed before. Split a very large publish into more jobs.
 
 | `failed-step` | Typical cause | Fix |
 | --- | --- | --- |
-| `prepare` | Not a Linux runner; event `pull_request_target` or `workflow_run`; an input is wrong; no file matches; a file is not a real `.deb`/`.rpm`; a tool is missing; no `id-token: write` | Read the error. It names the input or tool and the fix. |
+| `prepare` | Not a Linux runner; event `pull_request_target` or `workflow_run`; an input is wrong; no file matches; a file is not a real `.deb`/`.rpm`; a tool is missing; no `id-token: write` (for Cloudsmith, or for the Cycode OIDC sign-in) | Read the error. It names the input or tool and the fix. |
 | `install` | No access to PyPI; no wheel for this Python version or CPU; a hash mismatch | Check the network to `pypi.org`. A hash mismatch means a changed file: report it to OSPO. |
 | `unpack` | A broken package; a name with `..` in the package; an extra member in a `.deb`; data after the end of the archive | Check the build of the package. |
-| `scan` | A secret was found; wrong Cycode credentials or tenant (`auth_error`); Cycode not reachable; scan longer than 60 minutes | For a finding: remove the secret from the package and rotate it, or ask the Cycode admins about a false positive. For other errors: check the secrets and `cycode-api-url`, then run the job again. |
+| `scan` | A secret was found; wrong Cycode credentials or tenant (`auth_error`); OIDC token refused by Cycode (issuer, audience or claims do not match); Cycode not reachable; scan longer than 60 minutes | For a finding: remove the secret from the package and rotate it, or ask the Cycode admins about a false positive. For other errors: check the secrets and `cycode-api-url`, then run the job again. |
 | `exchange` | No OIDC provider in Cloudsmith; the claims do not match this run; the service account is not in the provider | Give the claim table from the job summary to the Cloudsmith admin. |
 | `publish` | No Write on the repository (403); wrong repository (404); a wrong distribution (refused at the check); a duplicate without `republish`; Cloudsmith did not process a package in time; the token ended (2 hours) | Read the error. A failure in the upload or check publishes nothing. A failure after that can leave some packages: output `published` lists those that Cloudsmith processed. |
 
@@ -382,6 +421,8 @@ Ubuntu 22.04 and 24.04 containers):
 Not proven yet:
 
 - A real Cycode scan with valid credentials, and a real finding.
+- The Cycode OIDC sign-in with a real token (tested only with a fake CLI and
+  a fake token service; the variable names are from the CLI 3.28.3 source).
 - The real Cloudsmith OIDC exchange: no OIDC provider exists in the
   `tenstorrent` org yet.
 - The real upload to `upload.cloudsmith.io` with `Content-Sha256` and the

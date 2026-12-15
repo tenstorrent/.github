@@ -11,10 +11,12 @@
 # Reads:  IN_FILES IN_REPOSITORY IN_DEB_DISTRIBUTIONS IN_RPM_DISTRIBUTIONS
 #         IN_SERVICE_ACCOUNT IN_CLOUDSMITH_ORG IN_OIDC_AUDIENCE
 #         IN_CYCODE_CLIENT_ID IN_CYCODE_SECRET_SET IN_CYCODE_API_URL
+#         IN_CYCODE_OIDC_AUDIENCE
 #         IN_REPUBLISH IN_SCAN_ONLY IN_SYNC_TIMEOUT EVENT_NAME
 #         RUNNER_OS RUNNER_TEMP GITHUB_WORKSPACE ACTIONS_ID_TOKEN_REQUEST_URL
 #         GITHUB_OUTPUT GITHUB_STEP_SUMMARY
-# Writes: outputs work-dir, publish, cycode-api-url, cycode-app-url
+# Writes: outputs work-dir, publish, cycode-api-url, cycode-app-url,
+#         cycode-auth (secret or oidc), cycode-oidc-audience
 set -euo pipefail
 set +x
 # First, before anything that needs a Linux runner (also before lib.sh).
@@ -102,13 +104,20 @@ if ! [[ "${IN_SYNC_TIMEOUT:-}" =~ ^[0-9]{1,5}$ ]] || [ "$IN_SYNC_TIMEOUT" -lt 30
   fail "sync-timeout-seconds must be a whole number from 30 to 3600, not '${IN_SYNC_TIMEOUT:-}'."
 fi
 
-# Cycode: the scan always runs. Sign-in with client ID and client secret.
+# Cycode: the scan always runs. Sign-in with the client ID and either the
+# client secret, or (cycode-client-secret empty) the job's OIDC token.
 [ -n "${IN_CYCODE_CLIENT_ID:-}" ] \
-  || fail "cycode-client-id is not set. Pass it from a secret, for example cycode-client-id: \${{ secrets.CYCODE_CLIENT_ID }}. The scan always runs; it cannot be turned off."
+  || fail "cycode-client-id is not set. The scan always runs (it cannot be turned off) and needs the client ID of a Cycode service account. Pass it from a secret or a variable, for example cycode-client-id: \${{ secrets.CYCODE_CLIENT_ID }}. If it exists, check that this workflow can read it (a pull request from a fork gets no secrets)."
 [[ "$IN_CYCODE_CLIENT_ID" =~ ^[!-~]{1,256}$ ]] \
   || fail "cycode-client-id has a form that the action does not accept (1 to 256 printable characters without blanks)."
-[ "${IN_CYCODE_SECRET_SET:-false}" = true ] \
-  || fail "cycode-client-secret is not set. Pass it from a secret, for example cycode-client-secret: \${{ secrets.CYCODE_CLIENT_SECRET }}. If the secret exists, check that this workflow can read it (a pull request from a fork gets no secrets)."
+if [ "${IN_CYCODE_SECRET_SET:-false}" = true ]; then
+  cycode_auth=secret
+else
+  cycode_auth=oidc
+fi
+cycode_audience="${IN_CYCODE_OIDC_AUDIENCE:-}"
+[[ "$cycode_audience" =~ ^[!-~]{1,255}$ ]] \
+  || fail "cycode-oidc-audience must be 1 to 255 printable characters without blanks."
 case "${IN_CYCODE_API_URL:-}" in
   https://api.cycode.com) cycode_app_url=https://app.cycode.com ;;
   https://api.eu.cycode.com) cycode_app_url=https://app.eu.cycode.com ;;
@@ -227,9 +236,13 @@ if [ "$rpm_count" -gt 0 ]; then
   need rpm2cpio "It unpacks .rpm files for the scan. Install it, for example: sudo apt-get install -y rpm2cpio rpm"
   need rpm "It reads the install scripts of .rpm files for the scan. Install it, for example: sudo apt-get install -y rpm"
 fi
-if [ "$scan_only" = false ]; then
+if [ "$scan_only" = false ] || [ "$cycode_auth" = oidc ]; then
   need curl "Install curl."
-  [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] \
+fi
+if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+  [ "$cycode_auth" = secret ] \
+    || fail "the job has no OIDC token for the Cycode sign-in. cycode-client-secret is empty, so the action signs in to Cycode with the job's OIDC token (audience '$cycode_audience'). Add 'permissions: id-token: write' to this job (and 'contents: read' if the job checks out code), or pass cycode-client-secret."
+  [ "$scan_only" = true ] \
     || fail "the job has no OIDC token. Add 'permissions: id-token: write' to this job (and 'contents: read' if the job checks out code)."
 fi
 
@@ -254,9 +267,16 @@ rm -f "$entries"
 set_output publish "$([ "$scan_only" = true ] && echo false || echo true)"
 set_output cycode-api-url "$IN_CYCODE_API_URL"
 set_output cycode-app-url "$cycode_app_url"
+set_output cycode-auth "$cycode_auth"
+set_output cycode-oidc-audience "$cycode_audience"
 
 # ── 6. Report ──────────────────────────────────────────────────────────────
 count="$(jq '.files | length' "$work/plan.json")"
+if [ "$cycode_auth" = oidc ]; then
+  echo "Cycode sign-in: client ID and the job's OIDC token (audience '$cycode_audience'), because cycode-client-secret is empty."
+else
+  echo "Cycode sign-in: client ID and client secret."
+fi
 if [ "$scan_only" = true ]; then
   echo "Checked $count package file(s). Mode scan-only: the action scans them and publishes nothing."
 else

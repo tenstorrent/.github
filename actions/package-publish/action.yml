@@ -5,7 +5,8 @@ description: >-
   OIDC token (no stored Cloudsmith key). Fail closed: a finding, or a scan
   that cannot run, stops the action before any upload. Linux runners only.
   Refuses the events pull_request_target and workflow_run.
-  The job needs `permissions: id-token: write` (not for scan-only). See README.md.
+  The job needs `permissions: id-token: write` (not for scan-only with a
+  Cycode client secret). See README.md.
 
 inputs:
   files:
@@ -74,16 +75,25 @@ inputs:
   cycode-client-id:
     description: >-
       Client ID of the Cycode service account for the scan. Pass it from a
-      secret. Always required: the scan cannot be turned off.
+      secret or a variable. Always required: the scan cannot be turned off.
     required: false
     default: ""
   cycode-client-secret:
     description: >-
       Client secret of the Cycode service account. Pass it from a secret.
-      Required now. A later release can add sign-in with the job's OIDC token;
-      then this input becomes optional, and calls that set it keep working.
+      Empty: the action signs in to Cycode with the job's GitHub OIDC token
+      (audience cycode-oidc-audience); the job then needs
+      `permissions: id-token: write`, and the Cycode service account must
+      allow OIDC.
     required: false
     default: ""
+  cycode-oidc-audience:
+    description: >-
+      Audience (aud) of the GitHub OIDC token for the Cycode sign-in. Used
+      only when cycode-client-secret is empty. Must match the audience of
+      the Cycode service account.
+    required: false
+    default: cycode
   cycode-api-url:
     description: >-
       Cycode API of the tenant. `https://api.cycode.com` (US, default) or
@@ -151,6 +161,7 @@ runs:
         IN_CYCODE_CLIENT_ID: ${{ inputs.cycode-client-id }}
         IN_CYCODE_SECRET_SET: ${{ inputs.cycode-client-secret != '' }}
         IN_CYCODE_API_URL: ${{ inputs.cycode-api-url }}
+        IN_CYCODE_OIDC_AUDIENCE: ${{ inputs.cycode-oidc-audience }}
         EVENT_NAME: ${{ github.event_name }}
       run: bash "$GITHUB_ACTION_PATH/prepare.sh"
 
@@ -177,6 +188,8 @@ runs:
         WORK_DIR: ${{ steps.prepare.outputs.work-dir }}
         PP_CYCODE_CLIENT_ID: ${{ inputs.cycode-client-id }}
         PP_CYCODE_CLIENT_SECRET: ${{ inputs.cycode-client-secret }}
+        PP_CYCODE_AUTH: ${{ steps.prepare.outputs.cycode-auth }}
+        PP_CYCODE_OIDC_AUDIENCE: ${{ steps.prepare.outputs.cycode-oidc-audience }}
         PP_CYCODE_API_URL: ${{ steps.prepare.outputs.cycode-api-url }}
         PP_CYCODE_APP_URL: ${{ steps.prepare.outputs.cycode-app-url }}
       run: bash "$GITHUB_ACTION_PATH/scan.sh"

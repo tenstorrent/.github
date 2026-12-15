@@ -13,12 +13,21 @@
 # home folder (Cycode credentials, ~/.config/git/ignore) can change the scan.
 # Before the scan, the script checks that no ignore file can hide a file.
 #
-# Secrets: the client secret gets '::add-mask::' at once. It is only in the
-# environment of the CLI process, never in argv or in a file.
+# Sign-in (PP_CYCODE_AUTH from the prepare step):
+#   secret  CYCODE_CLIENT_ID and CYCODE_CLIENT_SECRET.
+#   oidc    CYCODE_CLIENT_ID and CYCODE_ID_TOKEN: a new GitHub OIDC token of
+#           the job with the audience PP_CYCODE_OIDC_AUDIENCE (not the token
+#           for Cloudsmith). The CLI (3.8.0 and later) exchanges it at Cycode.
+#
+# Secrets: the client secret and the OIDC token get '::add-mask::' at once.
+# They are only in the environment of the CLI process, never in argv or in
+# a file. The OIDC request token goes in a header from a pipe.
 #
 # Writes: outputs status (clean, found, error) and findings (count)
-# Reads:  WORK_DIR PP_CYCODE_CLIENT_ID PP_CYCODE_CLIENT_SECRET PP_CYCODE_API_URL
-#         PP_CYCODE_APP_URL GITHUB_ACTION_PATH GITHUB_STEP_SUMMARY
+# Reads:  WORK_DIR PP_CYCODE_AUTH PP_CYCODE_CLIENT_ID PP_CYCODE_CLIENT_SECRET
+#         PP_CYCODE_OIDC_AUDIENCE PP_CYCODE_API_URL PP_CYCODE_APP_URL
+#         ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+#         GITHUB_ACTION_PATH GITHUB_STEP_SUMMARY
 #         and, for the CLI only: HTTPS_PROXY HTTP_PROXY NO_PROXY (and lower
 #         case), SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE
 set -euo pipefail
@@ -44,9 +53,22 @@ unset PP_CYCODE_CLIENT_SECRET
 client_id="${PP_CYCODE_CLIENT_ID:-}"
 api_url="${PP_CYCODE_API_URL:-}"
 app_url="${PP_CYCODE_APP_URL:-}"
-if [ -z "$client_id" ] || [ -z "$client_secret" ]; then
-  fail "the Cycode client ID or client secret is empty. Pass both inputs from secrets."
-fi
+auth="${PP_CYCODE_AUTH:-}"
+oidc_audience="${PP_CYCODE_OIDC_AUDIENCE:-}"
+[ -n "$client_id" ] || fail "the Cycode client ID is empty. Pass cycode-client-id from a secret or a variable."
+case "$auth" in
+  secret)
+    [ -n "$client_secret" ] || fail "the Cycode client secret is empty. Pass cycode-client-secret from a secret."
+    ;;
+  oidc)
+    [ -z "$client_secret" ] || fail "internal error: OIDC sign-in, but a client secret is set."
+    [[ "$oidc_audience" =~ ^[!-~]{1,255}$ ]] || fail "internal error: the Cycode OIDC audience is not valid."
+    if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+      fail "the job has no OIDC token for the Cycode sign-in. Add 'permissions: id-token: write' to this job, or pass cycode-client-secret."
+    fi
+    ;;
+  *) fail "internal error: unknown Cycode sign-in mode." ;;
+esac
 case "$api_url" in
   https://api.cycode.com | https://api.eu.cycode.com) ;;
   *) fail "internal error: unexpected Cycode API URL." ;;
@@ -90,6 +112,40 @@ for n in "${keep_names[@]}"; do
   keep_values+=("${!n-__pp_unset__}")
 done
 
+# OIDC sign-in: a new token just before the scan (GitHub tokens are valid
+# for a short time only).
+id_token=""
+identity=""
+if [ "$auth" = oidc ]; then
+  audience_q="$(printf '%s' "$oidc_audience" | jq -sRr @uri)"
+  rc=0
+  response="$(curl -q -sS --connect-timeout 5 --max-time 15 \
+    --retry 2 --retry-delay 2 --retry-max-time 50 \
+    -w '\n%{http_code}' \
+    -H @<(printf 'Authorization: bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN") \
+    "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${audience_q}")" || rc=$?
+  code="" body=""
+  [ "$rc" -ne 0 ] || split_response "$response"
+  if [ "$rc" -eq 0 ] && [ "$code" = 200 ]; then
+    id_token="$(printf '%s' "$body" | jq -r '(.value // empty) | select(type == "string")' 2>/dev/null || true)"
+  fi
+  response="" body=""
+  [ -z "$id_token" ] || mask "$id_token"
+  if [ "$rc" -ne 0 ]; then
+    fail "the action could not get the OIDC token for the Cycode sign-in from GitHub (curl exit $rc). Run the job again."
+  elif [ -z "$id_token" ]; then
+    fail "GitHub did not give an OIDC token for the Cycode sign-in (HTTP $code). Check that the job has permissions: id-token: write."
+  fi
+  # The claims that Cycode checks (not secret), for the log.
+  identity="$(printf '%s' "$id_token" | jq -rR '
+    split(".")[1] | gsub("-"; "+") | gsub("_"; "/")
+    | (. + ("=" * ((4 - length % 4) % 4)))
+    | @base64d | fromjson
+    | "iss=\(.iss // "?"), aud=\(.aud // "?"), repository=\(.repository // "?"), repository_owner=\(.repository_owner // "?"), ref=\(.ref // "?"), sub=\(.sub // "?")"' 2>/dev/null || true)"
+  identity="$(clean "${identity:-claims not readable}")"
+  echo "Cycode sign-in with OIDC: client ID and the job's OIDC token ($identity)."
+fi
+
 echo "Scanning $(jq '.files | length' "$PLAN") package(s) for secrets with the Cycode CLI (time limit ${SCAN_TIMEOUT_SECONDS} s)."
 rc=0
 (
@@ -104,12 +160,17 @@ rc=0
   export HOME="$home" TMPDIR="$tmp" LANG=C.UTF-8 LC_ALL=C.UTF-8 TERM=dumb NO_COLOR=1 COLUMNS=4000
   export GIT_CEILING_DIRECTORIES="$work_dir" GIT_CONFIG_NOSYSTEM=1
   export CYCODE_API_URL="$api_url" CYCODE_APP_URL="$app_url"
-  export CYCODE_CLIENT_ID="$client_id" CYCODE_CLIENT_SECRET="$client_secret"
+  export CYCODE_CLIENT_ID="$client_id"
+  if [ "$auth" = oidc ]; then
+    export CYCODE_ID_TOKEN="$id_token"
+  else
+    export CYCODE_CLIENT_SECRET="$client_secret"
+  fi
   exec timeout --kill-after=30 "$SCAN_TIMEOUT_SECONDS" "$cycode" \
     -o json --no-progress-meter --no-update-notifier \
     scan -t secret --stop-on-error path "$scan_root"
 ) >"$out" 2>"$err" || rc=$?
-client_secret=""
+client_secret="" id_token=""
 
 # The CLI's own messages (not the JSON). Workflow commands in them are off.
 if [ -s "$err" ]; then
@@ -158,7 +219,13 @@ case "$status" in
     msg="$(jq -r '.messages | join("; ")' "$result")"
     case "$rc:$msg" in
       124:* | 137:*) hint=" The scan did not end within $SCAN_TIMEOUT_SECONDS seconds." ;;
-      *auth_error*) hint=" Check the secrets that you pass as cycode-client-id and cycode-client-secret, and cycode-api-url (US or EU tenant)." ;;
+      *auth_error*)
+        if [ "$auth" = oidc ]; then
+          hint=" Check cycode-client-id and cycode-api-url (US or EU tenant), and that the Cycode service account allows OIDC for this run: issuer, audience and claims must match the token ($identity)."
+        else
+          hint=" Check the secrets that you pass as cycode-client-id and cycode-client-secret, and cycode-api-url (US or EU tenant)."
+        fi
+        ;;
       *) hint=" Run the job again. If it fails again, report it to OSPO with this log." ;;
     esac
     fail "the Cycode secret scan could not run or could not be checked (exit code $rc): $(clean "$msg"). Nothing is published.$hint"

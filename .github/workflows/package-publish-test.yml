@@ -77,10 +77,15 @@ jobs:
             deb-distributions: noble
             client-id: dummy-id
             client-secret: dummy-secret
-          - case: no-cycode-secret
+          # No client secret: OIDC sign-in to Cycode, but no id-token: write.
+          - case: cycode-oidc-no-id-token
             deb-distributions: ubuntu/noble
             client-id: dummy-id
             client-secret: ""
+          - case: no-cycode-client-id
+            deb-distributions: ubuntu/noble
+            client-id: ""
+            client-secret: dummy-secret
           - case: no-oidc-permission
             deb-distributions: ubuntu/noble
             client-id: dummy-id

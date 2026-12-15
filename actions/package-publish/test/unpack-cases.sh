@@ -442,7 +442,7 @@ run_chain() {
     GITHUB_OUTPUT="$out" GITHUB_STEP_SUMMARY="$work/summary" EVENT_NAME=push \
     IN_FILES='dist/*' IN_SCAN_ONLY=true IN_REPUBLISH=false IN_SYNC_TIMEOUT=600 \
     IN_CLOUDSMITH_ORG=tenstorrent IN_OIDC_AUDIENCE=https://github.com/tenstorrent \
-    IN_CYCODE_CLIENT_ID=dummy IN_CYCODE_SECRET_SET=true IN_CYCODE_API_URL=https://api.cycode.com \
+    IN_CYCODE_CLIENT_ID=dummy IN_CYCODE_SECRET_SET=true IN_CYCODE_API_URL=https://api.cycode.com IN_CYCODE_OIDC_AUDIENCE=cycode \
     bash "$action/prepare.sh" >>"$all" 2>&1 || rc=$?
   wdir="$(sed -n 's/^work-dir=//p' "$out")"
   if [ "$rc" -eq 0 ]; then

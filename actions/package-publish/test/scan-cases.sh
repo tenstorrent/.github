@@ -18,13 +18,25 @@
 #   - the client secret is masked first and is never in argv;
 #   - the CLI gets a clean environment: no job variable (CYCODE_API_URL,
 #     SCAN_BATCH_*, GITHUB_TOKEN), a new HOME, the proxy settings kept;
-#   - an ignore file above the scan folder stops the scan.
+#   - an ignore file above the scan folder stops the scan;
+#   - OIDC sign-in (client secret empty): a new GitHub token with the
+#     audience cycode-oidc-audience goes to the CLI only as CYCODE_ID_TOKEN
+#     (masked first, never in argv or the log); no client secret and no
+#     request token in the CLI environment; a job CYCODE_ID_TOKEN never
+#     reaches the CLI; a refused token request stops the scan before the CLI.
+#     (The real Cycode CLI is not used here.)
 set -euo pipefail
 # shellcheck source=helpers.sh
 source "$(dirname "${BASH_SOURCE[0]}")/helpers.sh"
 
 secret='dummy-cycode-secret-7f3a9c'
 leak='leak-marker-value-91b2'
+request_token='dummy-request-token-c0de42'
+claims='{"iss":"https://token.actions.githubusercontent.com","aud":"cycode","repository":"tenstorrent/scratch-package-publish","repository_owner":"tenstorrent","ref":"refs/heads/main","sub":"repo:tenstorrent/scratch-package-publish:ref:refs/heads/main"}'
+jwt="$(b64url '{"alg":"RS256","typ":"JWT"}').$(b64url "$claims").dummycycodesignature42"
+oidc=(PP_CYCODE_AUTH=oidc PP_CYCODE_CLIENT_SECRET= PP_CYCODE_OIDC_AUDIENCE=cycode
+  ACTIONS_ID_TOKEN_REQUEST_URL='https://token.invalid/oidc?api-version=2.0'
+  ACTIONS_ID_TOKEN_REQUEST_TOKEN="$request_token")
 
 # make_work <folder>: a work folder as prepare.sh and unpack.sh leave it,
 # with a fake Cycode CLI in cycode-venv/bin.
@@ -71,9 +83,12 @@ run_scan() {
   : >"$work/summary"
   : >"$work/output"
   rc=0
-  log="$(env -i PATH="$PATH" HOME="$work" \
+  reset_fake
+  log="$(env -i PATH="$work/bin:$PATH" HOME="$work" \
     WORK_DIR="$wdir" GITHUB_ACTION_PATH="$action" GITHUB_STEP_SUMMARY="$work/summary" \
-    GITHUB_OUTPUT="$work/output" \
+    GITHUB_OUTPUT="$work/output" "${fake_env[@]}" FAKE_JWT="$jwt" \
+    CYCODE_ID_TOKEN=job-level-id-token CYCODE_CLIENT_SECRET=job-level-secret \
+    PP_CYCODE_AUTH=secret PP_CYCODE_OIDC_AUDIENCE=cycode \
     PP_CYCODE_CLIENT_ID=dummy-client-id PP_CYCODE_CLIENT_SECRET="$secret" \
     PP_CYCODE_API_URL=https://api.cycode.com PP_CYCODE_APP_URL=https://app.cycode.com \
     CYCODE_API_URL=https://evil.example.com SCAN_BATCH_MAX_SIZE_IN_BYTES=1 GITHUB_TOKEN=dummy-gh-token \
@@ -105,9 +120,10 @@ for want in "CYCODE_API_URL=https://api.cycode.com" "CYCODE_APP_URL=https://app.
   "HTTPS_PROXY=http://proxy.invalid:3128" "TMPDIR=$wdir/cycode-tmp"; do
   [[ $'\n'"$cli_env"$'\n' == *$'\n'"$want"$'\n'* ]] && ok || bad "clean: the CLI environment has no '$want'"
 done
-for unwanted in SCAN_BATCH_MAX_SIZE_IN_BYTES GITHUB_TOKEN PP_CYCODE_CLIENT_SECRET WORK_DIR GITHUB_STEP_SUMMARY; do
+for unwanted in SCAN_BATCH_MAX_SIZE_IN_BYTES GITHUB_TOKEN PP_CYCODE_CLIENT_SECRET WORK_DIR GITHUB_STEP_SUMMARY CYCODE_ID_TOKEN; do
   [[ $'\n'"$cli_env" != *$'\n'"$unwanted="* ]] && ok || bad "clean: the CLI environment has $unwanted"
 done
+[ ! -s "$work/argv" ] && ok || bad "clean: secret sign-in made a curl request"
 
 run_scan warning-then-clean
 expect_rc "text before the JSON" 0
@@ -171,6 +187,67 @@ expect_rc "empty secret" 1
 expect_has "empty secret" "client secret is empty"
 expect_outputs "empty secret" error 0
 
+# ── OIDC sign-in ───────────────────────────────────────────────────────────
+run_scan clean "${oidc[@]}"
+expect_rc "oidc clean" 0
+expect_outputs "oidc clean" clean 0
+[ "$(printf '%s\n' "$log" | head -n 1)" = "::add-mask::$jwt" ] && ok || bad "oidc clean: the first line is not the mask of the OIDC token"
+[[ "$(printf '%s\n' "$log" | grep -v '^::add-mask::')" != *"$jwt"* ]] && ok || bad "oidc clean: the OIDC token is in the log"
+[[ "$log" != *"$request_token"* ]] && ok || bad "oidc clean: the request token is in the log"
+expect_has "oidc clean" "Cycode sign-in with OIDC: client ID and the job's OIDC token (iss=https://token.actions.githubusercontent.com, aud=cycode, repository=tenstorrent/scratch-package-publish, repository_owner=tenstorrent, ref=refs/heads/main, sub=repo:tenstorrent/scratch-package-publish:ref:refs/heads/main)."
+cli_env="$(cat "$wdir/cycode-venv/bin/env")"
+for want in "CYCODE_CLIENT_ID=dummy-client-id" "CYCODE_ID_TOKEN=$jwt" "CYCODE_API_URL=https://api.cycode.com" "HOME=$wdir/cycode-home"; do
+  [[ $'\n'"$cli_env"$'\n' == *$'\n'"$want"$'\n'* ]] && ok || bad "oidc clean: the CLI environment has no '$want'"
+done
+for unwanted in CYCODE_CLIENT_SECRET ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL PP_CYCODE_OIDC_AUDIENCE; do
+  [[ $'\n'"$cli_env" != *$'\n'"$unwanted="* ]] && ok || bad "oidc clean: the CLI environment has $unwanted"
+done
+argv="$(cat "$wdir/cycode-venv/bin/argv")"
+[ "$argv" = "-o json --no-progress-meter --no-update-notifier scan -t secret --stop-on-error path $wdir/scan" ] && ok || bad "oidc clean: CLI argv is '$argv'"
+curl_argv="$(cat "$work/argv")"
+[ "$(grep -c 'audience=' "$work/argv")" = 1 ] && ok || bad "oidc clean: not exactly one token request"
+[[ "$curl_argv" == *"https://token.invalid/oidc?api-version=2.0&audience=cycode"* ]] && ok || bad "oidc clean: the token request has no audience 'cycode'"
+[[ "$curl_argv" != *"$request_token"* ]] && ok || bad "oidc clean: the request token is in curl argv"
+[[ "$(cat "$work/headers")" == *"Authorization: bearer $request_token"* ]] && ok || bad "oidc clean: the request token is not in a header file"
+
+run_scan clean "${oidc[@]}" PP_CYCODE_OIDC_AUDIENCE='https://cycode.example/a b'
+expect_rc "oidc bad audience" 1
+expect_has "oidc bad audience" "the Cycode OIDC audience is not valid"
+run_scan clean "${oidc[@]}" PP_CYCODE_OIDC_AUDIENCE='https://cycode.example/aud'
+expect_rc "oidc other audience" 0
+[[ "$(cat "$work/argv")" == *"&audience=https%3A%2F%2Fcycode.example%2Faud"* ]] && ok || bad "oidc other audience: not URL-encoded"
+
+run_scan auth "${oidc[@]}"
+expect_rc "oidc auth error" 1
+expect_outputs "oidc auth error" error 0
+expect_has "oidc auth error" "the Cycode service account allows OIDC for this run: issuer, audience and claims must match the token (iss=https://token.actions.githubusercontent.com, aud=cycode,"
+
+run_scan clean "${oidc[@]}" FAKE_OIDC=denied
+expect_rc "oidc token refused" 1
+expect_has "oidc token refused" "GitHub did not give an OIDC token for the Cycode sign-in (HTTP 403)"
+expect_outputs "oidc token refused" error 0
+[ ! -e "$wdir/cycode-venv/bin/argv" ] && ok || bad "oidc token refused: the CLI ran"
+
+run_scan clean "${oidc[@]}" FAKE_OIDC=refused
+expect_rc "oidc no connection" 1
+expect_has "oidc no connection" "could not get the OIDC token for the Cycode sign-in from GitHub (curl exit 7)"
+
+run_scan clean "${oidc[@]}" ACTIONS_ID_TOKEN_REQUEST_TOKEN=
+expect_rc "oidc no id-token permission" 1
+expect_has "oidc no id-token permission" "Add 'permissions: id-token: write' to this job, or pass cycode-client-secret."
+
+run_scan clean "${oidc[@]}" PP_CYCODE_CLIENT_SECRET="$secret"
+expect_rc "oidc with a secret" 1
+expect_has "oidc with a secret" "internal error: OIDC sign-in, but a client secret is set."
+
+run_scan clean "${oidc[@]}" PP_CYCODE_AUTH=other
+expect_rc "unknown sign-in mode" 1
+expect_has "unknown sign-in mode" "unknown Cycode sign-in mode"
+
+run_scan clean "${oidc[@]}" PP_CYCODE_CLIENT_ID=
+expect_rc "oidc no client id" 1
+expect_has "oidc no client id" "the Cycode client ID is empty"
+
 # An ignore file above the scan folder could hide files.
 wdir="$work/above/w"
 mkdir -p "$work/above"
@@ -180,7 +257,7 @@ printf clean >"$wdir/cycode-venv/bin/mode"
 rc=0
 : >"$work/output"
 log="$(env -i PATH="$PATH" HOME="$work" WORK_DIR="$wdir" GITHUB_ACTION_PATH="$action" \
-  GITHUB_OUTPUT="$work/output" PP_CYCODE_CLIENT_ID=id PP_CYCODE_CLIENT_SECRET="$secret" \
+  GITHUB_OUTPUT="$work/output" PP_CYCODE_AUTH=secret PP_CYCODE_CLIENT_ID=id PP_CYCODE_CLIENT_SECRET="$secret" \
   PP_CYCODE_API_URL=https://api.cycode.com PP_CYCODE_APP_URL=https://app.cycode.com \
   bash "$action/scan.sh" 2>&1)" || rc=$?
 expect_rc "ignore file above" 1

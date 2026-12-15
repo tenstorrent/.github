@@ -9,6 +9,9 @@
 #   - per-format distributions: each file to each distribution of its format;
 #   - copies in a private work folder with the SHA-256 of each copy;
 #   - scan-only needs no Cloudsmith input and no OIDC;
+#   - Cycode sign-in: client secret, or (secret empty) OIDC with the audience
+#     cycode-oidc-audience; OIDC sign-in needs id-token: write, also in
+#     scan-only mode;
 #   - a missing tool (rpm2cpio) and a missing id-token permission;
 #   - the script makes no network request (the fake curl is never called).
 set -euo pipefail
@@ -51,7 +54,7 @@ run_prepare() {
     IN_CLOUDSMITH_ORG=tenstorrent IN_OIDC_AUDIENCE=https://github.com/tenstorrent \
     IN_REPUBLISH=false IN_SCAN_ONLY=false IN_SYNC_TIMEOUT=600 \
     IN_CYCODE_CLIENT_ID=dummy-client-id IN_CYCODE_SECRET_SET=true \
-    IN_CYCODE_API_URL=https://api.cycode.com \
+    IN_CYCODE_API_URL=https://api.cycode.com IN_CYCODE_OIDC_AUDIENCE=cycode \
     "${fake_env[@]}" \
     "$@" \
     bash "$prepare" >>"$all" 2>&1 || rc=$?
@@ -73,6 +76,8 @@ run_prepare
 expect_rc valid 0
 expect_has valid "publish=true"
 expect_has valid "cycode-app-url=https://app.cycode.com"
+expect_has valid $'\ncycode-auth=secret\n'
+expect_has valid "Cycode sign-in: client ID and client secret."
 plan="$wdir/plan.json"
 if [ -f "$plan" ]; then
   got="$(jq -c '[(.files | length), (.uploads | map("\(.name)@\(.distribution)") | sort)]' "$plan")"
@@ -113,6 +118,24 @@ expect_has "scan-only" "publishes nothing"
 run_prepare IN_CYCODE_API_URL=https://api.eu.cycode.com
 expect_has "EU tenant" "cycode-app-url=https://app.eu.cycode.com"
 
+# Cycode sign-in with OIDC: the client secret is empty.
+run_prepare IN_CYCODE_SECRET_SET=false
+expect_rc "cycode oidc" 0
+expect_has "cycode oidc" $'\ncycode-auth=oidc\n'
+expect_has "cycode oidc" $'\ncycode-oidc-audience=cycode'
+expect_has "cycode oidc" "Cycode sign-in: client ID and the job's OIDC token (audience 'cycode')"
+run_prepare IN_CYCODE_SECRET_SET=false IN_CYCODE_OIDC_AUDIENCE=https://cycode.example/aud
+expect_rc "cycode oidc, other audience" 0
+expect_has "cycode oidc, other audience" $'\ncycode-oidc-audience=https://cycode.example/aud'
+run_prepare IN_CYCODE_SECRET_SET=false IN_SCAN_ONLY=true IN_REPOSITORY= IN_SERVICE_ACCOUNT= IN_DEB_DISTRIBUTIONS= IN_RPM_DISTRIBUTIONS=
+expect_rc "cycode oidc, scan-only" 0
+expect_fail "cycode oidc, scan-only, no id-token" "the job has no OIDC token for the Cycode sign-in. cycode-client-secret is empty" \
+  IN_CYCODE_SECRET_SET=false IN_SCAN_ONLY=true IN_REPOSITORY= IN_SERVICE_ACCOUNT= IN_DEB_DISTRIBUTIONS= IN_RPM_DISTRIBUTIONS= ACTIONS_ID_TOKEN_REQUEST_URL=
+expect_fail "cycode oidc, no id-token" "Add 'permissions: id-token: write' to this job (and 'contents: read' if the job checks out code), or pass cycode-client-secret." \
+  IN_CYCODE_SECRET_SET=false ACTIONS_ID_TOKEN_REQUEST_URL=
+expect_fail "cycode oidc, bad audience" "cycode-oidc-audience must be" IN_CYCODE_SECRET_SET=false 'IN_CYCODE_OIDC_AUDIENCE=a b'
+expect_fail "cycode oidc, empty audience" "cycode-oidc-audience must be" IN_CYCODE_SECRET_SET=false IN_CYCODE_OIDC_AUDIENCE=
+
 # ── Runner and event ───────────────────────────────────────────────────────
 expect_fail "Windows runner" "runs only on Linux runners (this runner: Windows)" RUNNER_OS=Windows
 expect_fail "macOS runner" "runs only on Linux runners (this runner: macOS)" RUNNER_OS=macOS
@@ -137,8 +160,8 @@ expect_fail "republish" "republish must be 'true' or 'false'" IN_REPUBLISH=yes
 expect_fail "scan-only" "scan-only must be 'true' or 'false'" IN_SCAN_ONLY=1
 expect_fail "sync timeout" "sync-timeout-seconds must be a whole number from 30 to 3600" IN_SYNC_TIMEOUT=5
 expect_fail "audience with blank" "oidc-audience must be" "IN_OIDC_AUDIENCE=a b"
-expect_fail "no cycode client id" "cycode-client-id is not set" IN_CYCODE_CLIENT_ID=
-expect_fail "no cycode secret" "cycode-client-secret is not set" IN_CYCODE_SECRET_SET=false
+expect_fail "no cycode client id" "cycode-client-id is not set. The scan always runs (it cannot be turned off) and needs the client ID of a Cycode service account." IN_CYCODE_CLIENT_ID=
+expect_fail "no cycode client id, OIDC" "cycode-client-id is not set" IN_CYCODE_CLIENT_ID= IN_CYCODE_SECRET_SET=false
 expect_fail "other cycode url" "cycode-api-url must be" IN_CYCODE_API_URL=https://evil.example.com
 
 # ── Files ──────────────────────────────────────────────────────────────────
