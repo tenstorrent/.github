@@ -46,6 +46,7 @@ url='https://vault-ospo.eng-svc.aws.tenstorrent.com'
 request_token='dummy-request-token-5a1d0c3e'
 vault_token='hvs.dummy-vault-token-7f3e9b21'
 gh_token='ghs_dummyGitHubToken0123456789abcdef'
+gh_token2='ghs_dummySecondToken9876543210fedcba'
 
 b64url() {
   printf '%s' "$1" | base64 | tr -d '\n=' | tr '+/' '-_'
@@ -56,11 +57,12 @@ claims_noenv='{"repository":"tenstorrent/.github","ref":"refs/heads/main","event
 jwt_noenv="$(b64url '{"alg":"RS256","typ":"JWT"}').$(b64url "$claims_noenv").dummysignature9876543210"
 
 # ── Fake curl ───────────────────────────────────────────────────────────────
-# Answers by URL. FAKE_OIDC and FAKE_LOGIN choose the answer. Writes argv (one
+# Answers by URL. FAKE_OIDC and FAKE_LOGIN choose the answer. The answer raw
+# gives FAKE_RAW_BODY with HTTP code FAKE_RAW_CODE (default 200; OIDC: 200). Writes argv (one
 # line per call) to FAKE_ARGV, headers read from '-H @file' to FAKE_HEADERS,
 # and the request body to FAKE_BODY.
 # Like curl, it writes the -w line also when it fails, with the values that
-# real curl gives (checked with curl 8.5 and 8.7):
+# real curl gives (checked with curl 7.81, 8.5 and 8.7):
 #   not sent    time_pretransfer 0; time_namelookup 0 for a name lookup timeout
 #   sent        time_pretransfer > 0
 # An answer can be a list 'a,b,c': call n of that URL gets word n, the last
@@ -113,6 +115,7 @@ vault_fail() {
     proxy-502) fails 56 'CONNECT tunnel failed, response 502' 000 502 0.000100 0.000000 ;;
     proxy-403) fails 56 'CONNECT tunnel failed, response 403' 000 403 0.000100 0.000000 ;;
     reset) fails 56 'Recv failure: Connection reset by peer' 000 000 0.001200 0.010500 ;;
+    empty-reply) fails 52 'Empty reply from server' 000 000 0.001200 0.010500 ;;
     tls) fails 35 'TLS connect error' 000 000 0.001200 0.000000 ;;
     no-w) echo "curl: (28) Resolving timed out after 5000 milliseconds" >&2; exit 28 ;;
     *) echo "fake curl: unknown answer $1" >&2; exit 99 ;;
@@ -122,6 +125,7 @@ case "$target" in
   *'audience='*)
     case "$FAKE_OIDC" in
       ok) answer 200 "{\"count\":1,\"value\":\"$FAKE_JWT\"}" ;;
+      raw) answer 200 "$FAKE_RAW_BODY" ;;
       empty) answer 200 '{}' ;;
       denied) answer 403 '{"message":"no"}' ;;
       timeout) fails 28 'Operation timed out' 000 000 0.001200 0.010500 ;;
@@ -140,26 +144,43 @@ case "$target" in
       e500) answer 500 '{"errors":["internal ::error::boom\nsecond line"]}' ;;
       e503) answer 503 '{"errors":["Vault is sealed"]}' ;;
       nobody) answer 502 '<html>bad gateway</html>' ;;
+      raw) answer "${FAKE_RAW_CODE:-200}" "$FAKE_RAW_BODY" ;;
       *) vault_fail "$mode" ;;
     esac
     ;;
   */v1/*/token/*)
     # FAKE_ENGINES: '<engine>=<answer>' words; an engine not listed is denied.
+    # A word '<engine>:<token set>=<answer>' is for that token set only.
     engine="${target#*/v1/}"
     engine="${engine%%/*}"
+    tset="${target##*/}"
     mode=denied
     for w in $FAKE_ENGINES; do
       [ "${w%%=*}" = "$engine" ] && mode="${w#*=}"
     done
+    for w in $FAKE_ENGINES; do
+      [ "${w%%=*}" = "$engine:$tset" ] && mode="${w#*=}"
+    done
     mode="$(pick "$mode")"
     case "$mode" in
       ok) answer 200 "{\"lease_id\":\"\",\"data\":{\"token\":\"$FAKE_GH_TOKEN\",\"permissions\":{\"contents\":\"read\"}}}" ;;
+      ok2) answer 200 "{\"lease_id\":\"\",\"data\":{\"token\":\"$FAKE_GH_TOKEN2\",\"permissions\":{\"metadata\":\"read\"}}}" ;;
+      quote) answer 200 '{"data":{"token":"ghs_a\"b"}}' ;;
+      # Values with a line break or CR: they must never reach a workflow command.
+      inject-lf) answer 200 '{"data":{"token":"ghs_evilA\n::set-output name=token::pwnedA\n::add-mask::x"}}' ;;
+      inject-cr) answer 200 '{"data":{"token":"ghs_evilB\r::warning::pwnedB"}}' ;;
+      tab) answer 200 '{"data":{"token":"ghs_evilC\tpwnedC"}}' ;;
+      trail-lf) answer 200 '{"data":{"token":"ghs_evilE\n"}}' ;;
+      trail-crlf) answer 200 '{"data":{"token":"ghs_evilF\r\n"}}' ;;
+      backslash) answer 200 '{"data":{"token":"ghs_bs\\H"}}' ;;
+      percent) answer 200 '{"data":{"token":"ghs_pct%0Apwned%25D"}}' ;;
       notoken) answer 200 '{"data":{}}' ;;
       denied) answer 403 '{"errors":["1 error occurred:\n\t* permission denied\n\n"]}' ;;
       notfound) answer 404 '{"errors":[]}' ;;
       ratelimit) answer 429 '{"errors":["rate limit quota exceeded"]}' ;;
       e500) answer 500 '{"errors":["installation ::error:: not found\nsecond line"]}' ;;
       nobody) answer 502 '<html>bad gateway</html>' ;;
+      raw) answer "${FAKE_RAW_CODE:-200}" "$FAKE_RAW_BODY" ;;
       *) vault_fail "$mode" ;;
     esac
     ;;
@@ -312,6 +333,51 @@ refused 'role not found, full name' \
 refused 'role not found, full default name' \
   "Vault has no role tenstorrent--.github. Check the role name in grants/repos/tenstorrent/.github.yaml. You can also leave role empty." \
   FAKE_LOGIN=notfound ROLE=tenstorrent--.github ROLE_SOURCE=full ROLE_INPUT=tenstorrent--.github
+wf_note='The action made the role name tenstorrent--.github--vault-secrets-test from the name of the workflow file that started the run (role-from: workflow-file). In a called reusable workflow, this is the file of the caller.'
+refused 'role not found, role-from workflow-file' \
+  "Vault has no role tenstorrent--.github--vault-secrets-test. $wf_note Check that grants/repos/tenstorrent/.github.yaml has a workflow entry with the name 'vault-secrets-test', or remove role-from and set role. Vault said: role \"tenstorrent--.github--vault-secrets-test\" could not be found. $facts" \
+  FAKE_LOGIN=notfound ROLE=tenstorrent--.github--vault-secrets-test ROLE_SOURCE=workflow-file ROLE_INPUT=
+refused 'claim mismatch, role-from workflow-file' \
+  "This run does not match role tenstorrent--.github--vault-secrets-test: Vault refused claim job_workflow_ref. $facts Run from the bound branch, environment or workflow file, or ask OSPO to change the grant. Vault said: error validating claims: claim \"job_workflow_ref\" does not match any associated bound claim values. $wf_note" \
+  FAKE_LOGIN=claim-wf ROLE=tenstorrent--.github--vault-secrets-test ROLE_SOURCE=workflow-file ROLE_INPUT=
+# A job of a called reusable workflow: job_workflow_ref is the called file, so
+# a role pinned to the caller file alone refuses this claim.
+reusable_note='If this job is in a called reusable workflow: the role of the caller file must bind the called workflow (grant keys for reusable workflows, not workflow_files alone). Ask OSPO.'
+refused 'claim job_workflow_ref, role-from workflow-file: reusable note' \
+  "$wf_note $reusable_note" \
+  FAKE_LOGIN=claim-wf ROLE=tenstorrent--.github--vault-secrets-test ROLE_SOURCE=workflow-file ROLE_INPUT=
+run_login FAKE_LOGIN=claim-env ROLE=tenstorrent--.github--vault-secrets-test ROLE_SOURCE=workflow-file ROLE_INPUT=
+if printf '%s\n' "$log" | grep -q -F -- 'called reusable workflow: the role'; then
+  bad "claim environment, role-from workflow-file: the reusable note is only for claim job_workflow_ref"
+else
+  echo "OK: claim environment, role-from workflow-file: no reusable note"
+fi
+run_login FAKE_LOGIN=claim-wf
+if printf '%s\n' "$log" | grep -q -F -- 'called reusable workflow'; then
+  bad "claim job_workflow_ref, role source full: no role-from notes expected"
+else
+  echo "OK: claim job_workflow_ref, role source full: no role-from notes"
+fi
+run_login ROLE=tenstorrent--.github--vault-secrets-test ROLE_SOURCE=workflow-file ROLE_INPUT=
+if [ "$rc" -ne 0 ] || ! printf '%s\n' "$log" | grep -q -x -F -- 'Logged in to Vault with role tenstorrent--.github--vault-secrets-test (workflow-file).'; then
+  bad "login, role-from workflow-file: no success line with the role and source workflow-file"
+elif [ "$(login_calls)" -ne 1 ]; then
+  bad "login, role-from workflow-file: expected one login request, got $(login_calls)"
+else
+  echo "OK: login, role-from workflow-file: one login, success line with source workflow-file"
+fi
+no_leaks 'login, role-from workflow-file'
+# A JWT (in the form of three words) that cannot be decoded: the facts come from the runner env. Control
+# characters there become blanks, and '%' is escaped (%25) in the annotation.
+refused 'facts from the runner env, control characters' \
+  'workflow=tenstorrent/.github/.github/workflows/x.yml@refs/heads/a ::warning::b c%250Ad.' \
+  FAKE_LOGIN=notfound FAKE_JWT=not.a.jwt ROLE_SOURCE=full \
+  GITHUB_WORKFLOW_REF="tenstorrent/.github/.github/workflows/x.yml@refs/heads/a"$'\n'"::warning::b"$'\033'"c%0Ad"
+if [ "$(printf '%s\n' "$log" | grep -c '^::warning')" -ne 0 ] || printf '%s\n' "$log" | LC_ALL=C grep -q $'\033'; then
+  bad "facts from the runner env: an injected command line or a control character in the log"
+else
+  echo "OK: facts from the runner env: no injected line, no control character"
+fi
 refused 'claim mismatch, environment' \
   "This run does not match role tenstorrent--.github--vault-action-test: Vault refused claim environment. $facts Run from the bound branch" \
   FAKE_LOGIN=claim-env
@@ -374,14 +440,22 @@ else
 fi
 
 # ── Network mode userspace (release 1.2) ────────────────────────────────────
-# Kernel mode (VAULT_PROXY not set): curl gets no proxy option, as in 1.1.
-run_login
+# Kernel mode (VAULT_PROXY not set, release 1.2): the Vault login gets
+# --noproxy '*' and no --proxy, so no proxy from the environment. The OIDC
+# request gets no proxy option and keeps the runner's HTTPS_PROXY.
+run_login HTTPS_PROXY=http://egress.invalid:3128
+oidc_argv="$(grep -F -- 'audience=' "$work/argv" || true)"
+login_argv="$(grep -F -- '/v1/auth/jwt-github/login' "$work/argv" || true)"
 if [ "$rc" -ne 0 ]; then
   bad "kernel: login.sh failed (exit $rc), expected exit 0"
-elif grep -q -E -- '--(no)?proxy' "$work/argv"; then
-  bad "kernel: curl got a proxy option"
+elif [[ "$login_argv" != *"--noproxy * "* ]] || [[ "$login_argv" == *"--proxy "* ]]; then
+  bad "kernel: the Vault login does not have --noproxy '*' alone"
+elif [[ "$oidc_argv" == *--proxy* || "$oidc_argv" == *--noproxy* ]]; then
+  bad "kernel: the OIDC request got a proxy option"
+elif grep -F -- 'audience=' "$work/env" | grep -v -q -F -- 'https_proxy=http://egress.invalid:3128'; then
+  bad "kernel: the OIDC request did not keep the runner's HTTPS_PROXY"
 else
-  echo "OK: kernel: no proxy option on any request"
+  echo "OK: kernel: Vault login with --noproxy '*', OIDC with the runner's proxy"
 fi
 
 # Userspace: the login goes through the loopback proxy, also with NO_PROXY=*.
@@ -474,8 +548,14 @@ login_tries 'HTTP 429: no new try' fail 1 'too many logins (rate limit)' FAKE_LO
 login_tries 'HTTP 500: no new try' fail 1 '(HTTP 500)' FAKE_LOGIN=e500,ok
 login_tries 'HTTP 503: no new try' fail 1 '(HTTP 503). Vault said: Vault is sealed.' FAKE_LOGIN=e503,ok
 login_tries 'HTTP 502 of Vault: no new try' fail 1 '(HTTP 502)' FAKE_LOGIN=nobody,ok
-login_tries 'connection reset after send: no new try' fail 1 '(curl exit 56)' FAKE_LOGIN=reset,ok
-login_tries 'TLS error: no new try' fail 1 '(curl exit 35)' FAKE_LOGIN=tls,ok
+broke_after_login="the connection to Vault $url broke after the action sent the login"
+login_tries 'connection reset after send: no new try' fail 1 \
+  "$broke_after_login (curl exit 56). Vault may have got the login. The action does not send it again. Run the job again." \
+  FAKE_LOGIN=reset,ok
+login_tries 'empty reply after send: no new try' fail 1 "$broke_after_login (curl exit 52)." \
+  FAKE_LOGIN=empty-reply,ok
+login_tries 'TLS error: no new try' fail 1 \
+  "the action could not send the login to Vault $url (curl exit 35). Run the job again." FAKE_LOGIN=tls,ok
 login_tries 'no -w line from curl: no new try' fail 1 'Vault did not answer the login within 15 seconds.' \
   FAKE_LOGIN=no-w,ok
 # Userspace: the proxy does the name lookup and the connection to Vault. A 5xx
@@ -492,8 +572,11 @@ login_tries 'userspace: proxy not listening, then success' ok 2 \
 login_tries 'userspace: CONNECT timeout, then success' ok 2 \
   'Could not reach Vault (connection through the Tailscale proxy timed out). Try 2 of 3.' \
   VAULT_PROXY="$proxy" FAKE_LOGIN=connect-timeout,ok
-login_tries 'userspace: proxy refuses CONNECT (403): no new try' fail 1 '(curl exit 56)' \
+login_tries 'userspace: proxy refuses CONNECT (403): no new try' fail 1 \
+  "the action could not send the login to Vault $url (curl exit 56)." \
   VAULT_PROXY="$proxy" FAKE_LOGIN=proxy-403,ok
+login_tries 'userspace: connection reset after send: no new try' fail 1 "$broke_after_login (curl exit 56)." \
+  VAULT_PROXY="$proxy" FAKE_LOGIN=reset,ok
 login_tries 'userspace: sent, no answer in time: no new try' fail 1 \
   'Vault did not answer the login within 15 seconds.' \
   VAULT_PROXY="$proxy" FAKE_LOGIN=timeout,ok
@@ -532,7 +615,7 @@ run_read() {
     GITHUB_OUTPUT="$all" \
     FAKE_ARGV="$work/argv" FAKE_HEADERS="$work/headers" FAKE_BODY="$work/body" FAKE_ENV="$work/env" FAKE_COUNT="$work/count" FAKE_SLEEP="$work/sleep" \
     FAKE_JWT="$jwt" FAKE_VAULT_TOKEN="$vault_token" FAKE_OIDC=ok FAKE_LOGIN=ok \
-    FAKE_GH_TOKEN="$gh_token" FAKE_ENGINES='github=ok' \
+    FAKE_GH_TOKEN="$gh_token" FAKE_GH_TOKEN2="$gh_token2" FAKE_ENGINES='github=ok' \
     "$@" \
     bash "$read_token" >>"$all" 2>&1 || rc=$?
   log="$(cat "$all")"
@@ -740,14 +823,16 @@ else
 fi
 
 # ── read-token.sh in network-mode userspace (release 1.2) ──────────────────
-# Kernel mode (VAULT_PROXY not set): no proxy option, as in 1.1.
+# Kernel mode (VAULT_PROXY not set, release 1.2): every read has --noproxy '*'
+# and no --proxy, so no proxy from the environment.
 run_read FAKE_ENGINES='github=denied github-members=ok'
 if [ "$rc" -ne 0 ]; then
   bad "token read, kernel: read-token.sh failed (exit $rc), expected exit 0"
-elif grep -q -E -- '--(no)?proxy' "$work/argv"; then
-  bad "token read, kernel: curl got a proxy option"
+elif grep -q -F -- '--proxy ' "$work/argv" \
+  || [ "$(grep -c -F -- '--noproxy * ' "$work/argv")" -ne 2 ]; then
+  bad "token read, kernel: a token read does not have --noproxy '*' alone"
 else
-  echo "OK: token read, kernel: no proxy option on any request"
+  echo "OK: token read, kernel: both reads with --noproxy '*'"
 fi
 
 # Userspace: every token read goes through the loopback proxy, also with NO_PROXY=*.
@@ -793,12 +878,363 @@ read_refused 'sent, no answer in time: no new try' 'github' 'within 15 seconds' 
   FAKE_ENGINES='github=timeout,ok'
 read_refused 'HTTP 500: no new try' 'github' '(HTTP 500)' FAKE_ENGINES='github=e500,ok'
 read_refused 'HTTP 429: no new try' 'github' '(HTTP 429)' FAKE_ENGINES='github=ratelimit,ok'
-read_refused 'connection reset after send: no new try' 'github' '(curl exit 56)' \
+read_refused 'connection reset after send: no new try' 'github' \
+  "the connection to Vault $url broke after the action sent the read of GitHub token set $set_name (from github-token: contents-read) (curl exit 56). Vault may have got the read. The action does not send it again. Run the job again." \
   FAKE_ENGINES='github=reset,ok'
+read_refused 'empty reply after send: no new try' 'github' 'broke after the action sent the read' \
+  FAKE_ENGINES='github=empty-reply,ok'
+read_refused 'TLS error: no new try' 'github' \
+  "the action could not send the read of GitHub token set $set_name (from github-token: contents-read) to Vault $url (curl exit 35). Run the job again." \
+  FAKE_ENGINES='github=tls,ok'
 found 'userspace: proxy cannot connect to Vault, then found' 'github github' \
   VAULT_PROXY="$proxy" FAKE_ENGINES='github=proxy-502,ok'
-read_refused 'userspace: proxy refuses CONNECT (403): no new try' 'github' '(curl exit 56)' \
+read_refused 'userspace: proxy refuses CONNECT (403): no new try' 'github' \
+  "the action could not send the read of GitHub token set $set_name (from github-token: contents-read) to Vault $url (curl exit 56)." \
   VAULT_PROXY="$proxy" FAKE_ENGINES='github=proxy-403,ok'
+
+# ── read-token.sh with a list of token sets (release 1.2) ──────────────────
+set2='tenstorrent--.github--metadata-read'
+list2="[{\"set\":\"$set_name\",\"key\":\"contents-read\",\"input\":\"contents-read\"},{\"set\":\"$set2\",\"key\":\"metadata-read\",\"input\":\"Metadata-Read\"}]"
+# contents-read is in github, metadata-read in github-members.
+two_engines="github:$set_name=ok github-members:$set2=ok2"
+
+# Prints the block of output $1 in the log.
+out_block() {
+  printf '%s\n' "$log" | awk -v n="$1" '
+    index($0, n "<<") == 1 && !on { d = substr($0, length(n) + 3); on = 1; next }
+    on && $0 == d { on = 0; next }
+    on { print }'
+}
+# Fails if a secret value appears outside '::add-mask::' lines and outside the
+# token and tokens output blocks, or appears in argv.
+no_list_leaks() {
+  local title="$1" value
+  for value in "$vault_token" "$gh_token" "$gh_token2"; do
+    if printf '%s\n' "$log" | awk -v v="$value" '
+        /^tokens?<</ { d = substr($0, index($0, "<<") + 2); on = 1; next }
+        on && $0 == d { on = 0; next }
+        on { next }
+        /^::add-mask::/ { next }
+        index($0, v) { found = 1 }
+        END { exit !found }'; then
+      bad "$title: a secret value appears in the log outside an ::add-mask:: line"
+    fi
+    if grep -q -F -- "$value" "$work/argv"; then
+      bad "$title: a secret value appears in the argv of curl"
+    fi
+  done
+}
+# Number of reads of the token set $1 in this run.
+reads_of() {
+  grep -c -F -- "/token/$1" "$work/argv" || true
+}
+
+# Fails unless read-token.sh, with the list and the replaced inputs $3...,
+# gets both tokens after the requests $2 (engines, in order).
+list_found() {
+  local title="$1" want_asked="$2" first_output last_mask
+  shift 2
+  run_read TOKEN_LIST="$list2" "$@"
+  first_output="$(printf '%s\n' "$log" | grep -n -E '^tokens?<<' | head -n 1 | cut -d: -f1)"
+  last_mask="$(printf '%s\n' "$log" | grep -n '^::add-mask::' | tail -n 1 | cut -d: -f1)"
+  if [ "$rc" -ne 0 ]; then
+    bad "list $title: read-token.sh failed (exit $rc), expected exit 0"
+  elif [ "$(out_block token)" != "$gh_token" ]; then
+    bad "list $title: output token is not the token of the first entry"
+  elif ! out_block tokens | jq -e --arg a "$gh_token" --arg b "$gh_token2" \
+    '. == {"contents-read": $a, "metadata-read": $b} and (keys_unsorted == ["contents-read", "metadata-read"])' >/dev/null; then
+    bad "list $title: output tokens is not {contents-read, metadata-read} with both tokens"
+  elif [ "$(out_block tokens | grep -c .)" -ne 1 ]; then
+    bad "list $title: output tokens is not one line of JSON"
+  elif ! printf '%s\n' "$log" | grep -q -x -F -- "::add-mask::$gh_token" \
+    || ! printf '%s\n' "$log" | grep -q -x -F -- "::add-mask::$gh_token2"; then
+    bad "list $title: no ::add-mask:: line for each token"
+  elif [ -z "$first_output" ] || [ "$last_mask" -ge "$first_output" ]; then
+    bad "list $title: an ::add-mask:: line comes after the first write to GITHUB_OUTPUT"
+  elif [ "$(asked)" != "$want_asked" ]; then
+    bad "list $title: asked engines '$(asked)', expected '$want_asked'"
+  elif ! printf '%s\n' "$log" | grep -q -x -F -- "Found GitHub token set $set_name (from github-token: contents-read)." \
+    || ! printf '%s\n' "$log" | grep -q -x -F -- "Found GitHub token set $set2 (from github-token: Metadata-Read)." \
+    || ! printf '%s\n' "$log" | grep -q -x -F -- "Found 2 GitHub token sets."; then
+    bad "list $title: no success line for each token set"
+  elif [ "$(grep -c -x -F -- "X-Vault-Token: $vault_token" "$work/headers")" -ne "$(wc -l <"$work/argv" | tr -d ' ')" ]; then
+    bad "list $title: a token read has no X-Vault-Token header from a pipe"
+  elif printf '%s\n' "$log" | grep -v '^::add-mask::' | grep -q -E 'github-(members|admin)/|github/token'; then
+    bad "list $title: the log shows the engine"
+  else
+    echo "OK: list: $title"
+  fi
+  no_list_leaks "list $title"
+}
+
+list_found 'two keys in two engines' 'github github github-members' FAKE_ENGINES="$two_engines"
+# Each token set is read until its first success, and never again.
+ok_reads="$(grep -c -E "/(github|github-members)/token/" "$work/argv" || true)"
+if [ "$(reads_of "$set_name")" -ne 1 ] || [ "$(grep -c -F -- "/github-members/token/$set2" "$work/argv")" -ne 1 ] \
+  || [ "$(sort "$work/argv" | uniq -d | wc -l | tr -d ' ')" -ne 0 ] || [ "$ok_reads" -ne 3 ]; then
+  bad "list: a token set was read more than once"
+else
+  echo "OK: list: each token read exactly once, no path read twice"
+fi
+# The engine of the first key is not a hint: the second key starts in github again.
+list_found 'first key in github-members, second key in github' 'github github-members github' \
+  FAKE_ENGINES="github-members:$set_name=ok github:$set2=ok2"
+list_found 'second key in github-admin' 'github github github-members github-admin' \
+  FAKE_ENGINES="github:$set_name=ok github-admin:$set2=ok2"
+# A read that curl did not send gets new tries, for each entry on its own.
+list_found 'pre-send retry in the second entry' 'github github github-members github-members' \
+  FAKE_ENGINES="github:$set_name=ok github-members:$set2=lookup-timeout,ok2"
+if [ "$(read_retries)" -ne 1 ] || ! printf '%s\n' "$log" | grep -q -x -F -- 'Could not reach Vault (name lookup timed out). Try 2 of 3.'; then
+  bad "list: pre-send retry: expected one retry line"
+else
+  echo "OK: list: pre-send retry of the second entry, one retry line"
+fi
+list_found 'pre-send retry in both entries' 'github github github github github-members github-members' \
+  FAKE_ENGINES="github:$set_name=refused,connect-timeout,ok github-members:$set2=lookup-failed,ok2"
+
+# Fails unless read-token.sh, with the list and the replaced inputs $4...,
+# fails with an error that contains $3 after the requests $2, and writes no
+# output at all.
+list_refused() {
+  local title="$1" want_asked="$2" want="$3"
+  shift 3
+  run_read TOKEN_LIST="$list2" "$@"
+  if [ "$rc" -eq 0 ]; then
+    bad "list $title: read-token.sh succeeded, expected a failure"
+  elif ! printf '%s\n' "$log" | grep -F -- '::error title=vault-secrets::' | grep -q -F -- "$want"; then
+    bad "list $title: read-token.sh failed, but not with the message '$want'"
+  elif printf '%s\n' "$log" | grep -q -E '^tokens?<<'; then
+    bad "list $title: read-token.sh wrote an output"
+  elif [ "$(asked)" != "$want_asked" ]; then
+    bad "list $title: asked engines '$(asked)', expected '$want_asked'"
+  else
+    echo "OK: list refused: $title"
+  fi
+  no_list_leaks "list $title"
+}
+list_refused 'second key has no grant' 'github github github-members github-admin' \
+  "Role tenstorrent--.github--vault-action-test has no grant for GitHub token set $set2 (from github-token: Metadata-Read). Check the token key in github_tokens of your workflow entry in grants/repos/tenstorrent/.github.yaml in github-vault-iac." \
+  FAKE_ENGINES="github:$set_name=ok"
+# The first token was read and masked: its mask stays, but no output has it.
+if ! printf '%s\n' "$log" | grep -q -x -F -- "::add-mask::$gh_token"; then
+  bad "list: second key has no grant: the first token has no ::add-mask:: line"
+else
+  echo "OK: list: second key has no grant: first token masked, no output"
+fi
+list_refused 'first key has no grant: no read of the second' 'github github-members github-admin' \
+  "has no grant for GitHub token set $set_name (from github-token: contents-read)." \
+  FAKE_ENGINES="github:$set2=ok2"
+list_refused 'second key: 5xx stops' 'github github' \
+  "Vault refused the read of GitHub token set $set2 (from github-token: Metadata-Read) (HTTP 500)." \
+  FAKE_ENGINES="github:$set_name=ok github:$set2=e500"
+list_refused 'second key: not reached in 3 tries' 'github github github github' \
+  "for the read of GitHub token set $set2 (from github-token: Metadata-Read) in 3 tries (name lookup timed out, curl exit 28)." \
+  FAKE_ENGINES="github:$set_name=ok github:$set2=lookup-timeout"
+list_refused 'second key: connection broke after the send' 'github github' \
+  "the connection to Vault $url broke after the action sent the read of GitHub token set $set2 (from github-token: Metadata-Read) (curl exit 56). Vault may have got the read. The action does not send it again." \
+  FAKE_ENGINES="github:$set_name=ok github:$set2=reset,ok2"
+list_refused 'second key: token with a quote' 'github github' \
+  "Vault gave a token with characters that the action cannot put in output tokens, for GitHub token set $set2 (from github-token: Metadata-Read). Report this to OSPO." \
+  FAKE_ENGINES="github:$set_name=ok github:$set2=quote"
+list_refused 'list that does not start with TOKEN_SET' '' 'internal error: the token list does not start with token set' \
+  TOKEN_SET="$set2" FAKE_ENGINES="github=ok"
+list_refused 'list with a bad key' '' 'internal error: entry 2 of the token list is not valid.' \
+  TOKEN_LIST="[{\"set\":\"$set_name\",\"key\":\"contents-read\",\"input\":\"x\"},{\"set\":\"$set2\",\"key\":\"a\\\"b\",\"input\":\"x\"}]"
+list_refused 'token-list that is not JSON' '' 'internal error: output token-list of the prepare step is not a JSON array.' \
+  TOKEN_LIST='not json'
+
+# role-from workflow-file (release 1.2): the token step gets the role made
+# from the workflow file. A list works the same, and a refusal names that role.
+list_found 'role from the workflow file' 'github github github-members' \
+  ROLE=tenstorrent--.github--vault-secrets-test FAKE_ENGINES="$two_engines"
+list_refused 'role from the workflow file, second key has no grant' 'github github github-members github-admin' \
+  "Role tenstorrent--.github--vault-secrets-test has no grant for GitHub token set $set2 (from github-token: Metadata-Read)." \
+  ROLE=tenstorrent--.github--vault-secrets-test FAKE_ENGINES="github:$set_name=ok"
+
+# A list of one entry works as in release 1.1: output token only.
+run_read TOKEN_LIST="[{\"set\":\"$set_name\",\"key\":\"contents-read\",\"input\":\"contents-read\"}]" \
+  'TOKEN_INPUT=contents-read,'
+if [ "$rc" -ne 0 ] || [ "$(out_block token)" != "$gh_token" ] || printf '%s\n' "$log" | grep -q '^tokens<<' \
+  || ! printf '%s\n' "$log" | grep -q -x -F -- "Found GitHub token set $set_name (from github-token: contents-read)."; then
+  bad "list of one entry: not the result of release 1.1"
+else
+  echo "OK: list of one entry: output token only, success line of release 1.1"
+fi
+
+# ── check-values.sh with output tokens (release 1.2) ───────────────────────
+one_list="[{\"set\":\"$set_name\",\"key\":\"contents-read\",\"input\":\"contents-read\"}]"
+both="{\"contents-read\":\"$gh_token\",\"metadata-read\":\"$gh_token2\"}"
+# Runs check-values.sh with VAULT_OUTPUTS=$1, TOKEN_VALUE=$2, TOKEN_LIST=$3 and
+# TOKENS_VALUE=$4. Sets rc, log, secrets_out and tokens_out.
+run_check2() {
+  local all="$work/all"
+  : >"$all"
+  rc=0
+  env -i PATH="$PATH" VAULT_OUTPUTS="$1" TOKEN_VALUE="$2" TOKEN_LIST="$3" TOKENS_VALUE="$4" GITHUB_OUTPUT="$all" \
+    bash "$check" >>"$all" 2>&1 || rc=$?
+  log="$(cat "$all")"
+  secrets_out="$(out_block secrets)"
+  tokens_out="$(out_block tokens)"
+}
+tokens_give() {
+  local title="$1" want_secrets="$6" want_tokens="$7"
+  run_check2 "$2" "$3" "$4" "$5"
+  if [ "$rc" -ne 0 ]; then
+    bad "check tokens $title: check-values.sh failed (exit $rc)"
+  elif ! jq -e --argjson want "$want_secrets" '. == $want' <<<"$secrets_out" >/dev/null 2>&1; then
+    bad "check tokens $title: output secrets is not as expected"
+  elif ! jq -e --argjson want "$want_tokens" '. == $want' <<<"$tokens_out" >/dev/null 2>&1; then
+    bad "check tokens $title: output tokens is not as expected"
+  else
+    echo "OK: check tokens: $title"
+  fi
+}
+tokens_give 'no github-token' '{"KV_TEST":"kv-dummy"}' '' '' '' '{"KV_TEST":"kv-dummy"}' '{}'
+tokens_give 'path (read by vault-action)' "{\"VAULT_SECRETS_GITHUB_TOKEN\":\"$gh_token\"}" '' '' '' \
+  "{\"VAULT_SECRETS_GITHUB_TOKEN\":\"$gh_token\"}" '{}'
+tokens_give 'one key' '{}' "$gh_token" "$one_list" '' \
+  "{\"VAULT_SECRETS_GITHUB_TOKEN\":\"$gh_token\"}" "{\"contents-read\":\"$gh_token\"}"
+tokens_give 'two keys' '{"KV_TEST":"kv-dummy"}' "$gh_token" "$list2" "$both" \
+  "{\"KV_TEST\":\"kv-dummy\",\"VAULT_SECRETS_GITHUB_TOKEN\":\"$gh_token\"}" "$both"
+
+# Fails unless check-values.sh fails with the text $6 and writes no output.
+check_refused() {
+  local title="$1" want="$6"
+  run_check2 "$2" "$3" "$4" "$5"
+  if [ "$rc" -eq 0 ]; then
+    bad "check tokens $title: check-values.sh succeeded, expected a failure"
+  elif ! printf '%s\n' "$log" | grep -q -F -- "$want"; then
+    bad "check tokens $title: no message '$want'"
+  elif printf '%s\n' "$log" | grep -q -E '^(secrets|tokens)<<'; then
+    bad "check tokens $title: check-values.sh wrote an output"
+  else
+    echo "OK: check tokens refused: $title"
+  fi
+}
+check_refused 'two keys, one empty' '{}' "$gh_token" "$list2" "{\"contents-read\":\"$gh_token\",\"metadata-read\":\"\"}" \
+  '::error::Vault gave an empty value for github-token key metadata-read. Report this to OSPO.'
+check_refused 'two keys, one missing' '{}' "$gh_token" "$list2" "{\"contents-read\":\"$gh_token\"}" \
+  'Vault gave an empty value for github-token key metadata-read.'
+check_refused 'two keys, no tokens output' '{}' "$gh_token" "$list2" '' \
+  'Vault gave an empty value for github-token key contents-read.'
+check_refused 'two keys, an extra key' '{}' "$gh_token" "$list2" \
+  "{\"contents-read\":\"$gh_token\",\"metadata-read\":\"$gh_token2\",\"x\":\"y\"}" \
+  'internal error: the tokens of the token step do not match the list in github-token.'
+check_refused 'two keys, token is not the first' '{}' "$gh_token2" "$list2" "$both" \
+  'internal error: the tokens of the token step do not match the list in github-token.'
+check_refused 'one key, empty token' '{}' '' "$one_list" '' \
+  '::error::Vault gave an empty value for github-token.'
+# No value in the log: the log holds only the output blocks.
+run_check2 '{"KV_TEST":"kv-dummy"}' "$gh_token" "$list2" "$both"
+if printf '%s\n' "$log" | awk '/^(secrets|tokens)<</ { d = substr($0, index($0, "<<") + 2); on = 1; next } on && $0 == d { on = 0; next } on { next } { print }' \
+  | grep -q -F -e "$gh_token" -e "$gh_token2" -e kv-dummy; then
+  bad "check tokens: a value appears in the log outside the output blocks"
+else
+  echo "OK: check tokens: no value in the log"
+fi
+
+# ── Token values that are not safe in a workflow command ───────────────────
+# A value with a control character (LF, CR, tab, ...) is refused before any
+# '::add-mask::' line. No line of the log has any part of it, so it cannot
+# start a workflow command. No output is written. Single path and list path.
+bad_value_refused() {
+  local title="$1" part="$2" want_set="$3"
+  shift 3
+  run_read "$@"
+  if [ "$rc" -eq 0 ]; then
+    bad "$title: read-token.sh succeeded, expected a failure"
+  elif ! printf '%s\n' "$log" | grep -F -- '::error title=vault-secrets::' \
+    | grep -q -F -- "Vault gave a token with a control character (for example a line break) for GitHub token set $want_set"; then
+    bad "$title: read-token.sh failed, but not with the control character message"
+  elif printf '%s\n' "$log" | grep -q -F -e "ghs_evil" -e "pwned" -e "$part"; then
+    bad "$title: a part of the value is in the log"
+  elif printf '%s\n' "$log" | grep -q -E '^(tokens?<<|::add-mask::ghs_evil)'; then
+    bad "$title: read-token.sh wrote an output or a mask of the value"
+  elif printf '%s\n' "$log" | grep '^::' | grep -v -q -E '^::(error title=vault-secrets::|add-mask::'"$gh_token"'$)'; then
+    bad "$title: the log has a workflow command that the script did not write"
+  else
+    echo "OK: bad value refused: $title"
+  fi
+}
+bad_value_refused 'single, LF with commands' pwnedA "$set_name (from github-token: contents-read)" \
+  FAKE_ENGINES='github=inject-lf'
+bad_value_refused 'single, CR' pwnedB "$set_name (from github-token: contents-read)" \
+  FAKE_ENGINES='github=inject-cr'
+bad_value_refused 'single, tab' pwnedC "$set_name (from github-token: contents-read)" \
+  FAKE_ENGINES='github=tab'
+bad_value_refused 'single, LF in the 2nd engine' pwnedA "$set_name (from github-token: contents-read)" \
+  FAKE_ENGINES='github=denied github-members=inject-lf'
+bad_value_refused 'list, LF with commands in the 2nd entry' pwnedA "$set2 (from github-token: Metadata-Read)" \
+  TOKEN_LIST="$list2" FAKE_ENGINES="github:$set_name=ok github:$set2=inject-lf"
+bad_value_refused 'list, CR in the 1st entry' pwnedB "$set_name (from github-token: contents-read)" \
+  TOKEN_LIST="$list2" FAKE_ENGINES="github:$set_name=inject-cr github:$set2=ok2"
+# A line break at the end of the value: command substitution would drop it,
+# so the check runs on the JSON string. Refused, also for CR LF.
+bad_value_refused 'single, trailing LF' ghs_evilE "$set_name (from github-token: contents-read)" \
+  FAKE_ENGINES='github=trail-lf'
+bad_value_refused 'single, trailing CR LF' ghs_evilF "$set_name (from github-token: contents-read)" \
+  FAKE_ENGINES='github=trail-crlf'
+bad_value_refused 'list, trailing LF in the 2nd entry' ghs_evilE "$set2 (from github-token: Metadata-Read)" \
+  TOKEN_LIST="$list2" FAKE_ENGINES="github:$set_name=ok github:$set2=trail-lf"
+bad_value_refused 'list, trailing CR LF in the 1st entry' ghs_evilF "$set_name (from github-token: contents-read)" \
+  TOKEN_LIST="$list2" FAKE_ENGINES="github:$set_name=trail-crlf github:$set2=ok2"
+
+# One entry: a token with '"' or '\' works as in release 1.1 (output token is
+# the value). The JSON text of that value (in outputs tokens and secrets)
+# escapes the character, so the script also masks the escaped form, before
+# any output.
+one_entry_escaped() {
+  local title="$1" mode="$2" raw="$3" esc="$4" first_output mask_line
+  run_read TOKEN_LIST="$one_list" FAKE_ENGINES="github=$mode"
+  first_output="$(printf '%s\n' "$log" | grep -n '^token<<' | head -n 1 | cut -d: -f1 || true)"
+  mask_line="$(printf '%s\n' "$log" | grep -n -x -F -- "::add-mask::$esc" | head -n 1 | cut -d: -f1 || true)"
+  if [ "$rc" -ne 0 ] || [ "$(out_block token)" != "$raw" ]; then
+    bad "one entry, $title: output token is not the value (as in release 1.1)"
+  elif ! printf '%s\n' "$log" | grep -q -x -F -- "::add-mask::$raw"; then
+    bad "one entry, $title: no mask of the value"
+  elif [ -z "$mask_line" ] || [ -z "$first_output" ] || [ "$mask_line" -ge "$first_output" ]; then
+    bad "one entry, $title: no mask of the JSON-escaped form before the output"
+  else
+    run_check2 '{}' "$raw" "$one_list" ''
+    if [ "$rc" -ne 0 ] || [[ "$tokens_out" != *"$esc"* ]] \
+      || ! jq -e --arg v "$raw" '.["contents-read"] == $v' <<<"$tokens_out" >/dev/null; then
+      bad "one entry, $title: output tokens does not hold the escaped form that the mask covers"
+    else
+      echo "OK: one entry, $title: token as in 1.1, escaped form masked"
+    fi
+  fi
+}
+one_entry_escaped 'token with "' quote 'ghs_a"b' 'ghs_a\"b'
+one_entry_escaped 'token with a backslash' backslash 'ghs_bs\H' 'ghs_bs\\H'
+list_refused 'second key: token with a backslash' 'github github' \
+  "Vault gave a token with characters that the action cannot put in output tokens, for GitHub token set $set2 (from github-token: Metadata-Read). Report this to OSPO." \
+  FAKE_ENGINES="github:$set_name=ok github:$set2=backslash"
+
+# The runner decodes %25, %0D and %0A in a command value. A '%' in a token is
+# written as %25, so the mask is the token itself and not a decoded text.
+run_read FAKE_ENGINES='github=percent'
+if [ "$rc" -ne 0 ] || ! printf '%s\n' "$log" | grep -q -x -F -- '::add-mask::ghs_pct%250Apwned%2525D' \
+  || [ "$(out_block token)" != 'ghs_pct%0Apwned%25D' ]; then
+  bad "token with %: the mask line does not escape '%' as %25, or the output is not the token"
+else
+  echo "OK: token with %: mask line escapes '%', output is the token"
+fi
+
+# A token-list that is valid JSON but not an array is an internal error, not
+# "no list". No read is sent.
+for v in '{}' '"x"' 0 null '{"set":"x"}'; do
+  read_refused "token-list $v" '' 'internal error: output token-list of the prepare step is not a JSON array.' \
+    TOKEN_LIST="$v"
+done
+# What prepare.sh writes for no list: an empty value. Also '[]'. Both: release 1.1 path.
+for v in '' '[]'; do
+  run_read TOKEN_LIST="$v"
+  if [ "$rc" -ne 0 ] || [ "$(out_block token)" != "$gh_token" ] || printf '%s\n' "$log" | grep -q '^tokens<<'; then
+    bad "token-list '$v': not the release 1.1 path"
+  else
+    echo "OK: token-list '$v': release 1.1 path"
+  fi
+done
 
 # No 'set -x' and no echo of a secret variable in the scripts.
 for script in "$login" "$read_token" "$check"; do
@@ -807,5 +1243,156 @@ for script in "$login" "$read_token" "$check"; do
     status=1
   fi
 done
+
+# ── Values from Vault and GitHub in workflow commands (release 1.2) ────────
+# login.sh checks the form of the OIDC token and of the Vault token before the
+# mask, inside jq (no byte lost). A value in another form fails the step
+# before any '::add-mask::' line of it, the log has no part of it, no
+# workflow command that the script did not write, and no output.
+# $1 title, $2 the message, $3 a text of the value that must not be in the
+# log, $4 'jwt' (no mask at all, no login sent) or 'vault' (only the JWT mask).
+unsafe_refused() {
+  local title="$1" want="$2" part="$3" kind="$4" allowed
+  shift 4
+  run_login "$@"
+  allowed='^::error title=vault-secrets::'
+  [ "$kind" = jwt ] || allowed="$allowed|^::add-mask::$jwt\$"
+  if [ "$rc" -eq 0 ]; then
+    bad "$title: login.sh succeeded, expected a failure"
+  elif ! printf '%s\n' "$log" | grep -F -- '::error title=vault-secrets::' | grep -q -F -- "$want"; then
+    bad "$title: login.sh failed, but not with the message '$want'"
+  elif printf '%s\n' "$log" | grep -q -F -- "$part"; then
+    bad "$title: a part of the value is in the log"
+  elif printf '%s\n' "$log" | grep '::' | grep -v -q -E -- "$allowed"; then
+    bad "$title: the log has a workflow command that the script did not write"
+  elif printf '%s\n' "$log" | grep -q '^vault-token<<'; then
+    bad "$title: login.sh wrote output vault-token"
+  elif [ "$kind" = jwt ] && [ "$(login_calls)" -ne 0 ]; then
+    bad "$title: login.sh sent the login"
+  else
+    echo "OK: unsafe value refused: $title"
+  fi
+}
+bad_jwt='GitHub gave an OIDC token in a form that the action does not expect. The action does not use it.'
+unsafe_refused 'JWT with LF and a command' "$bad_jwt" pwnedJ1 jwt \
+  FAKE_OIDC=raw FAKE_RAW_BODY='{"value":"aa.bb.cc\n::warning::pwnedJ1"}'
+unsafe_refused 'JWT with CR' "$bad_jwt" pwnedJ2 jwt \
+  FAKE_OIDC=raw FAKE_RAW_BODY='{"value":"aa.bb.cc\r::warning::pwnedJ2"}'
+unsafe_refused 'JWT with %0A' "$bad_jwt" pwnedJ3 jwt \
+  FAKE_OIDC=raw FAKE_RAW_BODY='{"value":"aa.bb.cc%0A::warning::pwnedJ3"}'
+unsafe_refused 'JWT with a trailing LF' "$bad_jwt" pwnedJ4 jwt \
+  FAKE_OIDC=raw FAKE_RAW_BODY='{"value":"aa.bb.pwnedJ4\n"}'
+unsafe_refused 'JWT that is a JSON object' "$bad_jwt" pwnedJ5 jwt \
+  FAKE_OIDC=raw FAKE_RAW_BODY='{"value":{"a":"pwnedJ5"}}'
+bad_vt='Vault gave a token in a form that the action does not expect. The action does not use it. Report this to OSPO.'
+unsafe_refused 'Vault token with LF and a command' "$bad_vt" pwnedV1 vault \
+  FAKE_LOGIN=raw FAKE_RAW_BODY='{"auth":{"client_token":"hvs.x\n::warning::pwnedV1"}}'
+unsafe_refused 'Vault token with CR' "$bad_vt" pwnedV2 vault \
+  FAKE_LOGIN=raw FAKE_RAW_BODY='{"auth":{"client_token":"hvs.x\r::warning::pwnedV2"}}'
+unsafe_refused 'Vault token with %0A' "$bad_vt" pwnedV3 vault \
+  FAKE_LOGIN=raw FAKE_RAW_BODY='{"auth":{"client_token":"hvs.x%0A::warning::pwnedV3"}}'
+unsafe_refused 'Vault token with a trailing LF' "$bad_vt" pwnedV4 vault \
+  FAKE_LOGIN=raw FAKE_RAW_BODY='{"auth":{"client_token":"hvs.pwnedV4\n"}}'
+unsafe_refused 'Vault token that is a JSON array' "$bad_vt" pwnedV5 vault \
+  FAKE_LOGIN=raw FAKE_RAW_BODY='{"auth":{"client_token":["hvs.pwnedV5"]}}'
+# Real token forms pass: service (hvs.), batch (hvb., base64url), old (s.),
+# with a namespace suffix.
+for t in hvs.CAESIJ0abc_DEF-123xyz hvb.AAAAAQJ_x-y.Z0Z s.AbCdEf0123456789abcdefgh hvs.Abc123.nsX9; do
+  run_login FAKE_VAULT_TOKEN="$t"
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$log" | grep -q -x -F -- "::add-mask::$t"; then
+    bad "Vault token $t: refused, expected a login"
+  else
+    echo "OK: Vault token form accepted: $t"
+  fi
+done
+# Every control character in Vault's error text becomes a blank: login and read.
+refused 'error text with ESC and BEL' \
+  'Vault refused the login with role tenstorrent--.github--vault-action-test (HTTP 400). Vault said: bad  [31m red bell.' \
+  FAKE_LOGIN=raw FAKE_RAW_CODE=400 FAKE_RAW_BODY='{"errors":["bad\u001b\u001b[31m red\u0007bell"]}'
+if printf '%s\n' "$log" | LC_ALL=C grep -q $'[\033\007]'; then
+  bad "error text with ESC and BEL: a control character is in the log"
+fi
+read_refused 'error text with ESC' 'github' 'Vault said: bad [31m red bell.' \
+  FAKE_ENGINES='github=raw' FAKE_RAW_CODE=500 FAKE_RAW_BODY='{"errors":["bad\u001b[31m red\u0007bell"]}'
+if printf '%s\n' "$log" | LC_ALL=C grep -q $'[\033\007]'; then
+  bad "token read, error text with ESC: a control character is in the log"
+fi
+# check-values.sh: an output name with '%', CR or LF stays on one line, escaped.
+for case in 'a%0A::warning::pwnedC|a%250A::warning::pwnedC' 'b\n::warning::pwnedD|b%0A::warning::pwnedD' \
+  'c\r::warning::pwnedE|c%0D::warning::pwnedE'; do
+  name="${case%%|*}" want="${case#*|}"
+  run_check "{\"$name\":\"\"}" ''
+  if [ "$rc" -eq 0 ] || [ "$(printf '%s\n' "$log" | grep -c '')" -ne 1 ] \
+    || [ "$log" != "::error::Vault gave an empty value for $want. The value stored in Vault is empty. Ask the owner of the secret to store it again." ]; then
+    bad "check: output name '$name': not one escaped error line"
+  else
+    echo "OK: check: output name '$name' escaped"
+  fi
+done
+
+# ── Answers that are not exactly one JSON document (release 1.2) ──────────
+# The check and the value come from one jq parse of the whole body as a
+# stream: a second document, a parse error before or after a valid document,
+# an empty body or a top-level array is refused before any mask, and the log
+# has no part of the body.
+not_one_jwt='GitHub gave an answer to the OIDC token request that is not one JSON document.'
+not_one_vt='Vault gave an answer to the login that is not one JSON document (HTTP 200).'
+for body in '{"value":"aa.bb.cc\n::warning::pwnS1"} {}' \
+  '{"value":"aa.bb.cc"} {"value":"aa.bb.cc\n::warning::pwnS1"}' \
+  '{"value":"aa.bb.pwnS1"} garbage' 'garbage {"value":"aa.bb.pwnS1"}' '' '[{"value":"aa.bb.pwnS1"}]'; do
+  unsafe_refused "OIDC answer '$body'" "$not_one_jwt" pwnS1 jwt FAKE_OIDC=raw FAKE_RAW_BODY="$body"
+done
+for body in '{"auth":{"client_token":"hvs.x\n::warning::pwnS2"}} {}' \
+  '{"auth":{"client_token":"hvs.ok"}} {"auth":{"client_token":"hvs.x\n::warning::pwnS2"}}' \
+  '{"auth":{"client_token":"hvs.pwnS2"}} garbage' 'garbage {"auth":{"client_token":"hvs.pwnS2"}}' '' \
+  '[{"auth":{"client_token":"hvs.pwnS2"}}]'; do
+  unsafe_refused "login answer '$body'" "$not_one_vt" pwnS2 vault FAKE_LOGIN=raw FAKE_RAW_BODY="$body"
+done
+
+# read-token.sh: the same for the GitHub token, single and list path. A token
+# that is not a string is refused too.
+read_unsafe() {
+  local title="$1" want="$2" part="$3"
+  shift 3
+  run_read "$@"
+  if [ "$rc" -eq 0 ]; then
+    bad "$title: read-token.sh succeeded, expected a failure"
+  elif ! printf '%s\n' "$log" | grep -F -- '::error title=vault-secrets::' | grep -q -F -- "$want"; then
+    bad "$title: read-token.sh failed, but not with the message '$want'"
+  elif printf '%s\n' "$log" | grep -q -F -- "$part"; then
+    bad "$title: a part of the value is in the log"
+  elif printf '%s\n' "$log" | grep -q -E '^tokens?<<'; then
+    bad "$title: read-token.sh wrote an output"
+  elif printf '%s\n' "$log" | grep '::' | grep -v -q -E '^::(error title=vault-secrets::|add-mask::'"$gh_token"'$)'; then
+    bad "$title: the log has a workflow command that the script did not write"
+  else
+    echo "OK: token read refused: $title"
+  fi
+}
+not_one_gh="Vault gave an answer for GitHub token set $set_name (from github-token: contents-read) that the action does not expect (not one JSON document, or a token that is not a string)."
+for body in '{"data":{"token":"ghs_x\n::warning::pwnS3"}} {}' \
+  '{"data":{"token":"ghs_ok"}} {"data":{"token":"ghs_x\n::warning::pwnS3"}}' \
+  '{"data":{"token":"ghs_pwnS3"}} garbage' 'garbage {"data":{"token":"ghs_pwnS3"}}' '' \
+  '[{"data":{"token":"ghs_pwnS3"}}]' '{"data":{"token":{"a":"ghs_pwnS3"}}}'; do
+  read_unsafe "single, answer '$body'" "$not_one_gh" pwnS3 \
+    FAKE_ENGINES='github=raw' FAKE_RAW_BODY="$body"
+done
+read_unsafe 'list, 2nd entry: valid document and garbage' \
+  "Vault gave an answer for GitHub token set $set2 (from github-token: Metadata-Read) that the action does not expect" pwnS4 \
+  TOKEN_LIST="$list2" FAKE_ENGINES="github:$set_name=ok github:$set2=raw" FAKE_RAW_BODY='{"data":{"token":"ghs_pwnS4"}} garbage'
+
+# Vault error text: only from a body that is exactly one JSON document.
+refused 'login error text in two documents' 'Vault said: (no error text).' \
+  FAKE_LOGIN=raw FAKE_RAW_CODE=400 FAKE_RAW_BODY='{"errors":["first"]} {"errors":["::warning::pwnS5"]}'
+if printf '%s\n' "$log" | grep -q -F -e pwnS5 -e first; then
+  bad "login error text in two documents: a part of the body is in the log"
+fi
+refused 'login error text, then garbage' 'Vault said: (no error text).' \
+  FAKE_LOGIN=raw FAKE_RAW_CODE=400 FAKE_RAW_BODY='{"errors":["pwnS6"]} garbage'
+read_refused 'read error text in two documents' 'github' 'Vault said: .' \
+  FAKE_ENGINES='github=raw' FAKE_RAW_CODE=500 FAKE_RAW_BODY='{"errors":["first"]} {"errors":["::warning::pwnS7"]}'
+if printf '%s\n' "$log" | grep -q -F -e pwnS7 -e first; then
+  bad "read error text in two documents: a part of the body is in the log"
+fi
 
 exit "$status"

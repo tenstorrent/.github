@@ -3,17 +3,17 @@ description: >-
   Gets a short-lived, read-only Hugging Face token for gated repositories with
   the job's GitHub OIDC token. No stored secret. Optionally checks that the
   token can read each gated model. The job needs `permissions: id-token: write`.
-  PROTOTYPE: not released. One live test passed on a GitHub-hosted Linux
-  runner; see README.md for what is proven and what is not.
+  Only for the events schedule and workflow_dispatch, on a protected branch.
+  See README.md for the rules and for what is tested.
 
 inputs:
   resource:
     description: >-
       Name of the OSPO Hugging Face service account (a user name, not a
-      repository). Pass the repository variable HF_OIDC_RESOURCE from the
-      calling workflow: a composite action cannot read the vars context. (Do
-      not write an expression in this text: the runner reads it.) No default:
-      OSPO sets the variable when it sets up the account for the repository.
+      repository). Pass the variable HF_OIDC_RESOURCE from the calling
+      workflow: a composite action cannot read the vars context. (Do not write
+      an expression in this text: the runner reads it.) No default: OSPO keeps
+      the name in the organization variable HF_OIDC_RESOURCE.
     required: false
     default: ""
   models:

@@ -1,7 +1,8 @@
 # hf-oidc-token
 
-**Prototype. Not released (no tag).** One live test passed on a
-GitHub-hosted Linux runner on 2026-11-25. See
+Current release:
+[`hf-oidc-token-v1.0.0`](https://github.com/tenstorrent/.github/releases/tag/hf-oidc-token-v1.0.0).
+See [Releases](#releases) and
 [What is proven](#what-is-proven-and-what-is-not).
 
 Gets a short-lived, read-only Hugging Face token for gated models in one step.
@@ -28,17 +29,19 @@ workflow to the Hugging Face service account, and accept the licence of each
 gated model on that account. Without the identity, the exchange fails.
 The action cannot do this setup: the setup is on the Hugging Face side.
 
-Put this in the ticket:
+Open one OSPO Jira ticket. Put this in the ticket:
 
 - the repository, for example `tenstorrent/tt-metal`;
 - the workflow file name, for example `nightly-models.yml` (the file with
   `on:`, not a reusable workflow that it calls);
-- the branch, normally `main` (it must have branch protection);
 - the gated models that the job reads, for example
   `meta-llama/Llama-3.1-8B-Instruct`.
 
-OSPO replies when the setup is ready. The repository then has the variable
-`HF_OIDC_RESOURCE` (the service account name).
+OSPO replies when the setup is ready. You do not set a variable. The
+organization variable `HF_OIDC_RESOURCE` (the service account name) is
+visible to all repositories of the `tenstorrent` organization. Do not create a
+repository variable or an environment variable with this name: it overrides
+the organization variable.
 
 If you do not know the values yet, add the action with `models` and run the
 workflow once. When the identity is missing, the action prints the exact
@@ -48,8 +51,10 @@ values in the log and in the job summary. Copy them into the ticket.
 
 ```yaml
 on:
-  # Do not add pull_request, pull_request_target or workflow_run: this file
-  # has a Hugging Face CI/CD identity.
+  # Do not add pull_request_target or workflow_run triggers: this file has a
+  # Hugging Face CI/CD identity. A pull_request run gets no token. Add
+  # pull_request only with if-no-token: warn, and skip the gated part on that
+  # run.
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
@@ -69,7 +74,7 @@ jobs:
           persist-credentials: false
 
       - id: hf
-        uses: tenstorrent/.github/actions/hf-oidc-token@<full-commit-sha>
+        uses: tenstorrent/.github/actions/hf-oidc-token@hf-oidc-token-v1.0.0
         with:
           resource: ${{ vars.HF_OIDC_RESOURCE }}
           models: |
@@ -84,7 +89,9 @@ jobs:
           python3 scripts/run_models.py
 ```
 
-Pin the action to a full commit SHA. There is no release yet.
+Pin the action to its release tag. The current release is
+`hf-oidc-token-v1.0.0`. The section [Releases](#releases) tells why this is
+safe. Never pin a branch name such as `@main`.
 
 ### Rules for the calling workflow
 
@@ -104,15 +111,45 @@ Pin the action to a full commit SHA. There is no release yet.
 5. **Ignore stored tokens on the runner.** In the step that uses the token,
    set `HF_TOKEN_PATH` to a file that does not exist. Then the Hugging Face
    library cannot use an old token file on a self-hosted runner.
-6. **Events:** only `schedule` and `workflow_dispatch`, on the branch in the
-   identity. The action refuses other runs, also `push`. Never add
-   `pull_request_target` or `workflow_run` to the file.
+6. **Events:** the action gives a token only for `schedule` and
+   `workflow_dispatch`, on the branch in the identity. A `pull_request` run
+   gets no token: add `pull_request` only with `if-no-token: warn`. Other
+   events, also `push`, give no token. Never add `pull_request_target` or
+   `workflow_run` to the file: they always fail.
 7. **Protected branch:** the branch must have branch protection or a ruleset
    (GitHub then sets `GITHUB_REF_PROTECTED` to `true`). On an unprotected
    branch the action gives no token: anyone who can push to that branch could
    change the workflow and use the identity.
 8. **Long jobs:** the token ends after 60 minutes (output `expires-at`).
    For a later use, call the action again just before it.
+
+## Releases
+
+Each release has a tag with the action name as prefix:
+`hf-oidc-token-vX.Y.Z`. The repository holds several actions, so the prefix is
+needed. There is no moving major tag such as `v1`.
+
+Pin the release tag. Do not pin a branch name such as `@main`: a branch
+moves.
+
+```yaml
+uses: tenstorrent/.github/actions/hf-oidc-token@hf-oidc-token-v1.0.0
+```
+
+Pinning the tag is safe because releases of this repository are immutable. A
+release tag cannot be moved or deleted, so the tag always names the same code.
+
+Current release:
+[`hf-oidc-token-v1.0.0`](https://github.com/tenstorrent/.github/releases/tag/hf-oidc-token-v1.0.0).
+New releases are listed on the
+[Releases page](https://github.com/tenstorrent/.github/releases).
+To see the commit of a release, run
+`gh api repos/tenstorrent/.github/commits/hf-oidc-token-v1.0.0 --jq .sha`.
+This gives the commit also when the tag is an annotated tag.
+
+| Release | Commit |
+| --- | --- |
+| `hf-oidc-token-v1.0.0` | `d31c308a8c85847acb5c6f5f0a48d58ecf962d33` |
 
 ## Inputs
 
@@ -137,8 +174,8 @@ must not get a token. A `push` run stops like any other event that is not
 allowed: an error with `fail`, a warning with `warn`.
 
 There is no built-in default for `resource`. The account name is not secret,
-but the variable `HF_OIDC_RESOURCE` also shows that OSPO set up the
-repository. An empty value gives a clear message: open an OSPO ticket.
+but the action does not contain it. The organization variable
+`HF_OIDC_RESOURCE` holds it. An empty value gives a clear message.
 
 ## Outputs
 
@@ -160,7 +197,7 @@ Checks before the exchange (step `prepare`):
 
 | Message starts with | Cause | What to do |
 | --- | --- | --- |
-| `input resource is empty.` | The repository has no variable `HF_OIDC_RESOURCE`, or the workflow does not pass it. | Pass `resource: ${{ vars.HF_OIDC_RESOURCE }}`. If the variable does not exist, **open an OSPO ticket** (see [Before you start](#before-you-start-open-an-ospo-ticket)). |
+| `input resource is empty.` | The workflow does not pass `HF_OIDC_RESOURCE`, or the variable is empty: for example, a repository or environment variable with this name and an empty value overrides the organization variable. | Pass `resource: ${{ vars.HF_OIDC_RESOURCE }}`. Do not create a repository or environment variable with this name. If the value is still empty, **open an OSPO ticket** (see [Before you start](#before-you-start-open-an-ospo-ticket)). |
 | `the action gives a token only for the events schedule and workflow_dispatch.` | The run came from another event, for example `pull_request` or `push`. | Run it from a schedule or by "Run workflow". |
 | `the action gives a token only on branch <branch> (input branch).` | The run is on another branch or a tag. | Run it on the branch of the identity. |
 | `branch <branch> has no branch protection or ruleset (GITHUB_REF_PROTECTED is '<value>').` | No branch protection and no ruleset applies to the branch. An empty value counts as not protected. | Run the workflow on a protected branch (normally `main`), or ask the repository admins to protect the branch. The identity must name a protected branch. |
@@ -253,8 +290,14 @@ For each ticket:
    Provider GitHub Actions; `repository` `<org>/<repo>`; `branch` `main`;
    `workflow` `<file>.yml`; Allow Inference Providers calls **off**.
    Set all three claims.
-3. Set the repository variable:
-   `gh variable set HF_OIDC_RESOURCE -R <org>/<repo> --body <service-account>`.
+3. Do not set a repository variable. The organization variable
+   `HF_OIDC_RESOURCE` (organization `tenstorrent`, visible to all
+   repositories) holds the service account name. No repository or
+   environment variable with this name may exist: it overrides the
+   organization variable.
+
+To change the service account: first create all identities and accept all
+licences on the new account. Then change the one organization variable.
 
 ## Design: why each workflow still needs a ticket
 
@@ -296,15 +339,48 @@ Options:
 
 ## What is proven and what is not
 
-Proven in live tests: runs
-[45521842112](https://github.com/tenstorrent/.github/actions/runs/45521842112)
-(commit `780ce2a`) and
-[45527326671](https://github.com/tenstorrent/.github/actions/runs/45527326671)
-(commit `18f5e20`, the last live proof), 2026-11-25 (UTC), GitHub-hosted
-Ubuntu runner, branch `ospo/hf-oidc-token`. The CI/CD identity for the test
-named the repository and the workflow file only, not the branch. These runs
-were before the action stopped on an unprotected branch; the pull request
-branch was not protected.
+Proven in live tests. All dates are UTC. Runs 1 to 3 used a GitHub-hosted
+Ubuntu runner. Run 4 used a self-hosted Linux runner.
+
+1. 2026-11-25, runs
+   [45521842112](https://github.com/tenstorrent/.github/actions/runs/45521842112)
+   (commit `780ce2a`) and
+   [45527326671](https://github.com/tenstorrent/.github/actions/runs/45527326671)
+   (commit `18f5e20`), in `tenstorrent/.github`, from the pull request branch
+   `ospo/hf-oidc-token`. They ran before the action stopped on an unprotected
+   branch; the pull request branch was not protected.
+2. 2026-11-25, run
+   [45528703008](https://github.com/tenstorrent/.github/actions/runs/45528703008)
+   on `main` at commit `cb5c934`. The scripts of release 1.0.0 are the same as
+   at that commit; the release commit changes documentation only. It did a real exchange,
+   the model check, a read of `config.json` (855 bytes) from
+   `meta-llama/Llama-3.1-8B-Instruct`, and the refusal case. No token text was
+   in the log. This run also proves that GitHub reports a branch as protected
+   when only rulesets protect it: `main` of this repository has rulesets and
+   no classic branch protection.
+3. 2026-11-25, run
+   [45530027646](https://github.com/tenstorrent/tt-metal/actions/runs/45530027646).
+   A workflow in another repository (`tenstorrent/tt-metal`) called the action
+   at commit `cb5c934632c5aefbb465840db204e4f893d38765`. It ran from a
+   temporary test branch that a temporary ruleset protected (input `branch`
+   set to that branch), with `workflow_dispatch`. The job got a token and read
+   the same gated file. Without a token, the file gave HTTP 401. No token text
+   was in the log. The branch and the ruleset were deleted after the test.
+4. 2026-11-26, run
+   [45733034318](https://github.com/tenstorrent/tt-metal/actions/runs/45733034318).
+   The workflow `models-t1-unit-tests.yaml` in `tenstorrent/tt-metal` ran on
+   `main` with `workflow_dispatch`. This was after tt-metal moved three
+   workflows to this action (tt-metal pull request
+   [67178](https://github.com/tenstorrent/tt-metal/pull/67178)). The action ran
+   at release `hf-oidc-token-v1.0.0`, in the CI container of a self-hosted
+   Linux runner (label `tt-ubuntu-2204-P150b-stable`). The job that called the
+   action is in a reusable workflow (`models-unit-tests-impl.yaml`). The step
+   got a read-only token. The log shows repository `tenstorrent/tt-metal`,
+   branch `main`, workflow `models-t1-unit-tests.yaml`. The next step got the
+   token masked. No token text was in the log. No `models` input was set, and
+   the tests of this run do not download from Hugging Face.
+
+What these runs proved:
 
 - A real exchange at `https://huggingface.co/oauth/token` for the account,
   with the request format in [How the exchange works](#how-the-exchange-works).
@@ -316,6 +392,14 @@ branch was not protected.
   Hugging Face answered `invalid_grant` with the text
   `User '<account>' not found`, and the header `X-Request-Id` held the
   Request ID. The action failed in step `exchange` with an empty token.
+- A caller in another repository works.
+- A branch that only rulesets protect counts as protected
+  (`GITHUB_REF_PROTECTED` is `true`).
+- The exchange works on one self-hosted Linux runner, inside a container
+  (run 4).
+- When a job in a reusable workflow calls the action, the OIDC token names the
+  top-level workflow file (claim `workflow_ref`), not the reusable workflow.
+  Hugging Face got the token with that file name (run 4).
 - No token text in the log.
 
 Proven offline (with a fake `curl`, on each pull request):
@@ -326,20 +410,21 @@ Proven offline (with a fake `curl`, on each pull request):
 
 Not proven:
 
+- A read of a gated model on a self-hosted runner. Run 4 proves only the
+  exchange there.
+- macOS and Windows runners. Other self-hosted runner types, for example the
+  multihost or exabox runners.
+- A job longer than 60 minutes.
 - The answer 403 `GatedRepo` for a model whose licence the account has not
   accepted.
 - The real error text when the account exists but no identity matches (for
   example a wrong branch or workflow file), and the texts for HTTP 429 and 5xx.
-- A caller in another repository.
-- An identity that also names the branch (the test identity had no branch).
-- That GitHub reports `main` of this repository, which has rulesets only and
-  no classic branch protection, as protected (`GITHUB_REF_PROTECTED` is
-  `true`). The first live run on `main` after merge must confirm it.
-- A job longer than 60 minutes.
-- Self-hosted runners, and macOS and Windows runners.
+- An identity that names a `branch` claim.
 - That one service account can hold many CI/CD identities.
-- How the `workflow` field matches a reusable workflow (the action assumes
-  the calling file, from `workflow_ref`).
+- A reusable workflow as caller: how an identity for one workflow file
+  matches it. Run 4 shows that Hugging Face gets the top-level file name. But
+  the identity of that test covered all workflows of the repository, so the
+  match on the `workflow` field is not proven.
 - Whether a custom GitHub Enterprise OIDC issuer would match the Hugging Face
   preset (`https://token.actions.githubusercontent.com`).
 

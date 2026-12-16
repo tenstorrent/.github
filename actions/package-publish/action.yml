@@ -1,0 +1,233 @@
+name: Package publish (scan, then Cloudsmith)
+description: >-
+  Scans Linux packages (.deb, .rpm) for secrets with the Cycode CLI, and only
+  when every file passes, publishes them to Cloudsmith with the job's GitHub
+  OIDC token (no stored Cloudsmith key). Fail closed: a finding, or a scan
+  that cannot run, stops the action before any upload. Linux runners only.
+  Refuses the events pull_request_target and workflow_run.
+  The job needs `permissions: id-token: write` (not for scan-only with a
+  Cycode client secret). See README.md.
+
+inputs:
+  files:
+    description: >-
+      The package files: paths or glob patterns, one per line, relative to the
+      workspace. `**` matches folders at any depth. Each file must end in
+      `.deb` or `.rpm` and be inside the workspace (also after symbolic
+      links). A pattern that matches no file is an error.
+    required: true
+  repository:
+    description: >-
+      Slug of the Cloudsmith repository, for example `example`. Not
+      `<org>/<repository>`. Required unless scan-only is true.
+    required: false
+    default: ""
+  deb-distributions:
+    description: >-
+      Distributions for every .deb file, one per line or separated by commas,
+      in the form `<distro>/<version>`, for example `ubuntu/jammy` and
+      `ubuntu/noble`, or `any-distro/any-version`. Each .deb file goes to each
+      distribution. Required when files has a .deb file (not for scan-only).
+    required: false
+    default: ""
+  rpm-distributions:
+    description: >-
+      Distributions for every .rpm file, as for deb-distributions, for example
+      `el/10`, `fedora/42` or `any-distro/any-version`. Required when files
+      has an .rpm file (not for scan-only).
+    required: false
+    default: ""
+  service-account:
+    description: >-
+      Slug of the Cloudsmith service account that the OIDC provider of the
+      org allows. It needs Write on the repository. Required unless scan-only
+      is true.
+    required: false
+    default: ""
+  cloudsmith-org:
+    description: Slug of the Cloudsmith org (workspace).
+    required: false
+    default: tenstorrent
+  oidc-audience:
+    description: >-
+      Audience (aud) of the GitHub OIDC token that the action sends to
+      Cloudsmith. It must agree with the claims of the Cloudsmith OIDC provider.
+    required: false
+    default: https://github.com/tenstorrent
+  republish:
+    description: >-
+      `true`: a package with the same name and version as one in the
+      repository replaces it. `false` (default): such a package fails as a
+      duplicate.
+    required: false
+    default: "false"
+  scan-only:
+    description: >-
+      `true`: scan the files and publish nothing. No Cloudsmith input is
+      needed. The job needs `permissions: id-token: write` only for the
+      Cycode OIDC sign-in (when cycode-client-secret is empty). `false`
+      (default): scan, then publish.
+    required: false
+    default: "false"
+  sync-timeout-seconds:
+    description: >-
+      After the upload, the time (30 to 3600 seconds) that the action waits
+      until Cloudsmith has processed all packages.
+    required: false
+    default: "600"
+  cycode-client-id:
+    description: >-
+      Client ID of the Cycode service account for the scan. Pass it from a
+      secret or a variable. Always required: the scan cannot be turned off.
+    required: false
+    default: ""
+  cycode-client-secret:
+    description: >-
+      Client secret of the Cycode service account. Pass it from a secret.
+      Empty: the action signs in to Cycode with the job's GitHub OIDC token
+      (audience cycode-oidc-audience); the job then needs
+      `permissions: id-token: write`, and the Cycode service account must
+      allow OIDC.
+    required: false
+    default: ""
+  cycode-oidc-audience:
+    description: >-
+      Audience (aud) of the GitHub OIDC token for the Cycode sign-in. Used
+      only when cycode-client-secret is empty. Must match the audience of
+      the Cycode service account, and must differ from oidc-audience.
+    required: false
+    default: cycode
+  cycode-api-url:
+    description: >-
+      Cycode API of the tenant. `https://api.cycode.com` (US, default) or
+      `https://api.eu.cycode.com` (EU). No other value is accepted.
+    required: false
+    default: https://api.cycode.com
+
+outputs:
+  published:
+    description: >-
+      JSON list of the packages that Cloudsmith has processed. Each entry has
+      file, sha256, format, distribution, repository (`<org>/<repository>`),
+      package (the Cloudsmith slug_perm) and url. `[]` in scan-only mode and
+      when nothing was published. Also set when the publish step fails: after
+      a failed create request, the action still waits for the packages made
+      before it, and lists those that Cloudsmith processed.
+    value: ${{ steps.publish.outputs.published || '[]' }}
+  scan-status:
+    description: >-
+      Result of the secret scan: `clean`, `found` (secrets found) or `error`
+      (the scan did not run or its result cannot be proven). Empty when an
+      earlier step failed and the scan did not start.
+    value: ${{ steps.scan.outputs.status }}
+  scan-findings:
+    description: >-
+      Number of secrets that the scan found, when scan-status is `found`
+      (also when the scan had errors as well). `0` when scan-status is
+      `clean` or `error`. Empty when the scan did not start.
+    value: ${{ steps.scan.outputs.findings }}
+  failed-step:
+    description: >-
+      The step that stopped the action: `prepare`, `install`, `unpack`, `scan`,
+      `exchange` or `publish`. Empty when the action succeeds. The runner sets
+      composite outputs also when a step fails.
+    value: >-
+      ${{
+        steps.prepare.outcome == 'failure' && 'prepare' ||
+        steps.install.outcome == 'failure' && 'install' ||
+        steps.unpack.outcome == 'failure' && 'unpack' ||
+        steps.scan.outcome == 'failure' && 'scan' ||
+        steps.exchange.outcome == 'failure' && 'exchange' ||
+        steps.publish.outcome == 'failure' && 'publish' || ''
+      }}
+
+runs:
+  using: composite
+  steps:
+    # Checks the runner, the event and the inputs, finds the files and copies
+    # them into a private work folder. No network request. The secret itself
+    # is not passed: only whether it is set.
+    - name: Check inputs and files
+      id: prepare
+      shell: bash
+      env:
+        IN_FILES: ${{ inputs.files }}
+        IN_REPOSITORY: ${{ inputs.repository }}
+        IN_DEB_DISTRIBUTIONS: ${{ inputs.deb-distributions }}
+        IN_RPM_DISTRIBUTIONS: ${{ inputs.rpm-distributions }}
+        IN_SERVICE_ACCOUNT: ${{ inputs.service-account }}
+        IN_CLOUDSMITH_ORG: ${{ inputs.cloudsmith-org }}
+        IN_OIDC_AUDIENCE: ${{ inputs.oidc-audience }}
+        IN_REPUBLISH: ${{ inputs.republish }}
+        IN_SCAN_ONLY: ${{ inputs.scan-only }}
+        IN_SYNC_TIMEOUT: ${{ inputs.sync-timeout-seconds }}
+        IN_CYCODE_CLIENT_ID: ${{ inputs.cycode-client-id }}
+        IN_CYCODE_SECRET_SET: ${{ inputs.cycode-client-secret != '' }}
+        IN_CYCODE_API_URL: ${{ inputs.cycode-api-url }}
+        IN_CYCODE_OIDC_AUDIENCE: ${{ inputs.cycode-oidc-audience }}
+        EVENT_NAME: ${{ github.event_name }}
+      run: bash "$GITHUB_ACTION_PATH/prepare.sh"
+
+    # The Cycode CLI and its dependencies, each wheel pinned by SHA-256.
+    - name: Install the pinned Cycode CLI
+      id: install
+      shell: bash
+      env:
+        WORK_DIR: ${{ steps.prepare.outputs.work-dir }}
+      run: bash "$GITHUB_ACTION_PATH/install-cycode.sh"
+
+    - name: Unpack the packages for the scan
+      id: unpack
+      shell: bash
+      env:
+        WORK_DIR: ${{ steps.prepare.outputs.work-dir }}
+      run: bash "$GITHUB_ACTION_PATH/unpack.sh"
+
+    # Fail closed: only a proven clean scan lets the next steps run.
+    - name: Scan for secrets (Cycode)
+      id: scan
+      shell: bash
+      env:
+        WORK_DIR: ${{ steps.prepare.outputs.work-dir }}
+        PP_CYCODE_CLIENT_ID: ${{ inputs.cycode-client-id }}
+        PP_CYCODE_CLIENT_SECRET: ${{ inputs.cycode-client-secret }}
+        PP_CYCODE_AUTH: ${{ steps.prepare.outputs.cycode-auth }}
+        PP_CYCODE_OIDC_AUDIENCE: ${{ steps.prepare.outputs.cycode-oidc-audience }}
+        PP_CYCODE_API_URL: ${{ steps.prepare.outputs.cycode-api-url }}
+        PP_CYCODE_APP_URL: ${{ steps.prepare.outputs.cycode-app-url }}
+      run: bash "$GITHUB_ACTION_PATH/scan.sh"
+
+    # Masks the OIDC token and the Cloudsmith token at once. The Cloudsmith
+    # token goes to the step output token, which only the publish step reads.
+    - name: Get a Cloudsmith token (OIDC)
+      id: exchange
+      if: steps.prepare.outputs.publish == 'true'
+      shell: bash
+      env:
+        PP_ORG: ${{ inputs.cloudsmith-org }}
+        PP_SERVICE: ${{ inputs.service-account }}
+        PP_AUDIENCE: ${{ inputs.oidc-audience }}
+      run: bash "$GITHUB_ACTION_PATH/exchange.sh"
+
+    - name: Publish to Cloudsmith
+      id: publish
+      if: steps.prepare.outputs.publish == 'true'
+      shell: bash
+      env:
+        WORK_DIR: ${{ steps.prepare.outputs.work-dir }}
+        PP_TOKEN: ${{ steps.exchange.outputs.token }}
+        PP_SYNC_TIMEOUT: ${{ inputs.sync-timeout-seconds }}
+      run: bash "$GITHUB_ACTION_PATH/publish.sh"
+
+    # Removes the copies, the unpacked files and the Cycode CLI. Runs also
+    # after a failure.
+    - name: Remove the work folder
+      if: always() && steps.prepare.outputs.work-dir != ''
+      shell: bash
+      env:
+        WORK_DIR: ${{ steps.prepare.outputs.work-dir }}
+      run: |
+        case "$WORK_DIR" in
+          "$RUNNER_TEMP"/package-publish.*) rm -rf -- "$WORK_DIR" ;;
+          *) echo "::warning title=package-publish::did not remove the unexpected work folder '$WORK_DIR'" ;;
+        esac

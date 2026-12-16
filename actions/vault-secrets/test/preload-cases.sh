@@ -5,7 +5,11 @@
 #   - the preload refuses a missing proxy and a proxy that is not on loopback;
 #   - the new global agents have the same options as Node's own global agents
 #     (no timeout of the preload), plus only the proxy;
-#   - a request to Vault goes to the proxy, also with NO_PROXY=*.
+#   - a request to Vault goes to the proxy, also with NO_PROXY=*;
+#   - kernel mode (release 1.2): with the env that prepare.sh gives the read
+#     step (direct mode of the preload), a request to Vault does not go to
+#     HTTPS_PROXY, also with NODE_USE_ENV_PROXY=1 or --use-env-proxy and a
+#     no_proxy without Vault that the step env cannot change.
 # Needs Node 24.5 or newer on PATH. Uses no token and no secret.
 set -euo pipefail
 
@@ -81,6 +85,92 @@ if [ "$rc" -ne 0 ] || [ "$out" != 'CONNECT vault-ospo.eng-svc.aws.tenstorrent.co
   status=1
 else
   echo "OK: with NO_PROXY=*, the Vault request goes to the proxy ($out)"
+fi
+
+# Kernel mode (release 1.2): the read step gets the env of output proxy-env of
+# prepare.sh. The job env has HTTPS_PROXY, https_proxy and both no_proxy and
+# NO_PROXY without Vault, plus NODE_USE_ENV_PROXY=1 (or --use-env-proxy). The
+# runner does not change a job variable that has the same name in another
+# case, so the test leaves NO_PROXY and no_proxy of proxy-env out (the worst
+# case). A Vault request must still go directly to Vault, not to the proxy.
+# One local server is both the proxy and Vault: a CONNECT line means the proxy
+# route, anything else (a TLS hello) the direct route. The request runs in a
+# child Node, which reads the proxy env at its start. A test-only dns.lookup
+# gives 127.0.0.1 for the Vault host, so nothing leaves the host.
+route_of() {
+  env -i PATH="$PATH" no_proxy=example.invalid NO_PROXY=example.invalid "$@" node -e '
+    const child = `
+      const dns = require("node:dns");
+      dns.lookup = (host, opts, cb) => {
+        if (typeof opts === "function") { cb = opts; opts = {}; }
+        return opts && opts.all ? cb(null, [{ address: "127.0.0.1", family: 4 }]) : cb(null, "127.0.0.1", 4);
+      };
+      require("node:https")
+        .get("https://vault-ospo.eng-svc.aws.tenstorrent.com:" + process.env.PORT + "/v1/sys/health", () => {})
+        .on("error", () => process.exit(0));
+    `;
+    const server = require("node:net").createServer((s) => {
+      s.once("data", (d) => {
+        console.log(String(d).startsWith("CONNECT ") ? "proxy" : "direct");
+        process.exit(0);
+      });
+    });
+    server.listen(0, "127.0.0.1", () => {
+      const port = String(server.address().port);
+      const proxy = "http://127.0.0.1:" + port;
+      require("node:child_process").spawn(process.execPath, ["-e", child], {
+        env: { ...process.env, PORT: port, HTTPS_PROXY: proxy, https_proxy: proxy },
+        stdio: "ignore",
+      });
+    });
+    setTimeout(() => { console.log("no request"); process.exit(1); }, 5000).unref();
+  ' 2>&1
+}
+kernel_out="$(mktemp)"
+rc=0
+env -i PATH="$PATH" ACTIONS_ID_TOKEN_REQUEST_URL=https://example.invalid/x REPOSITORY=tenstorrent/.github \
+  IN_GITHUB_TOKEN=contents-read IN_JOIN_TAILNET=false RUNNER_OS=Linux GITHUB_OUTPUT="$kernel_out" \
+  bash "$here/../prepare.sh" >/dev/null 2>&1 || rc=$?
+kernel_env=()
+while IFS= read -r line; do kernel_env+=("$line"); done \
+  < <(sed -n 's/^proxy-env=//p' "$kernel_out" \
+    | jq -r 'to_entries[] | select(.key | ascii_downcase != "no_proxy") | "\(.key)=\(.value)"')
+rm -f "$kernel_out"
+for switch in NODE_USE_ENV_PROXY=1 NODE_OPTIONS=--use-env-proxy; do
+  # Without proxy-env, the request goes to the proxy: the test sees the difference.
+  plain="$(route_of "$switch")"
+  # proxy-env replaces NODE_OPTIONS of the job; with the switch in NODE_OPTIONS,
+  # prepare.sh keeps it in front of --require.
+  step_env=("$switch")
+  for line in "${kernel_env[@]+"${kernel_env[@]}"}"; do
+    [ "$switch" != NODE_OPTIONS=--use-env-proxy ] || line="${line/#NODE_OPTIONS=/NODE_OPTIONS=--use-env-proxy }"
+    step_env+=("$line")
+  done
+  kernel="$(route_of "${step_env[@]}")"
+  if [ "$rc" -ne 0 ] || [ "$plain" != proxy ]; then
+    echo "::error::kernel read step, $switch: the test setup did not work (prepare.sh exit $rc, route without proxy-env '$plain')"
+    status=1
+  elif [ "$kernel" != direct ]; then
+    echo "::error::kernel read step, $switch: the Vault request went to '$kernel', expected direct (proxy-env without NO_PROXY: ${kernel_env[*]-none})"
+    status=1
+  else
+    echo "OK: kernel read step, $switch: the Vault request goes directly to Vault"
+  fi
+done
+# Direct mode needs no Node version: it loads and keeps the agent options
+# without proxyEnv.
+rc=0
+out="$(env -i PATH="$PATH" VAULT_SECRETS_PROXY_URL=direct NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://127.0.0.1:9 \
+  node --require="$preload" -e '
+  const https = require("node:https");
+  if ("proxyEnv" in https.globalAgent.options) throw new Error("proxyEnv is still set");
+  console.log("ok");
+' 2>&1)" || rc=$?
+if [ "$rc" -ne 0 ] || [ "$out" != ok ]; then
+  echo "::error::direct mode of the preload: $out"
+  status=1
+else
+  echo "OK: direct mode of the preload: no proxyEnv in the agent options"
 fi
 
 exit "$status"
