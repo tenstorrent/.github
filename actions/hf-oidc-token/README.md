@@ -1,7 +1,7 @@
 # hf-oidc-token
 
 Current release:
-[`hf-oidc-token-v1.0.0`](https://github.com/tenstorrent/.github/releases/tag/hf-oidc-token-v1.0.0).
+[`hf-oidc-token-v1.0.1`](https://github.com/tenstorrent/.github/releases/tag/hf-oidc-token-v1.0.1).
 See [Releases](#releases) and
 [What is proven](#what-is-proven-and-what-is-not).
 
@@ -74,7 +74,7 @@ jobs:
           persist-credentials: false
 
       - id: hf
-        uses: tenstorrent/.github/actions/hf-oidc-token@hf-oidc-token-v1.0.0
+        uses: tenstorrent/.github/actions/hf-oidc-token@hf-oidc-token-v1.0.1
         with:
           resource: ${{ vars.HF_OIDC_RESOURCE }}
           models: |
@@ -90,7 +90,7 @@ jobs:
 ```
 
 Pin the action to its release tag. The current release is
-`hf-oidc-token-v1.0.0`. The section [Releases](#releases) tells why this is
+`hf-oidc-token-v1.0.1`. The section [Releases](#releases) tells why this is
 safe. Never pin a branch name such as `@main`.
 
 ### Rules for the calling workflow
@@ -133,23 +133,24 @@ Pin the release tag. Do not pin a branch name such as `@main`: a branch
 moves.
 
 ```yaml
-uses: tenstorrent/.github/actions/hf-oidc-token@hf-oidc-token-v1.0.0
+uses: tenstorrent/.github/actions/hf-oidc-token@hf-oidc-token-v1.0.1
 ```
 
 Pinning the tag is safe because releases of this repository are immutable. A
 release tag cannot be moved or deleted, so the tag always names the same code.
 
 Current release:
-[`hf-oidc-token-v1.0.0`](https://github.com/tenstorrent/.github/releases/tag/hf-oidc-token-v1.0.0).
+[`hf-oidc-token-v1.0.1`](https://github.com/tenstorrent/.github/releases/tag/hf-oidc-token-v1.0.1).
 New releases are listed on the
 [Releases page](https://github.com/tenstorrent/.github/releases).
 To see the commit of a release, run
-`gh api repos/tenstorrent/.github/commits/hf-oidc-token-v1.0.0 --jq .sha`.
+`gh api repos/tenstorrent/.github/commits/hf-oidc-token-v1.0.1 --jq .sha`.
 This gives the commit also when the tag is an annotated tag.
 
 | Release | Commit |
 | --- | --- |
 | `hf-oidc-token-v1.0.0` | `d31c308a8c85847acb5c6f5f0a48d58ecf962d33` |
+| `hf-oidc-token-v1.0.1` | `252d13caaef0d74fc3c30449dc60de27de49606a` |
 
 ## Inputs
 
