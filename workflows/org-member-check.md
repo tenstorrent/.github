@@ -41,7 +41,7 @@ jobs:
   member:
     permissions:
       id-token: write
-    uses: tenstorrent/.github/.github/workflows/org-member-check.yml@<full-commit-sha> # org-member-check-v1.0.0
+    uses: tenstorrent/.github/.github/workflows/org-member-check.yml@430ce7b349249ebf0cce8616ddac810264e21c3d # org-member-check-v1.0.0
     secrets:
       user-id: ${{ github.event.issue.user.id }}
 
@@ -115,10 +115,10 @@ An empty output is an error, never "not a member". Test for `true` and for
 |---|---|---|
 | `issues`, `issue_comment`, `discussion`, `discussion_comment` | Yes | On the default branch. |
 | `schedule`, `workflow_dispatch`, `push`, `workflow_run` | Yes | Only on the branch of your setup. |
-| `pull_request` from the same repository | No | The token setup cannot be bound to a pull request ref. |
+| `pull_request` from the same repository | No | Not supported by this release. No setup for it exists yet. The workflow does not refuse it. |
 | `pull_request` from a fork | No | GitHub gives a fork pull request no identity token. |
-| `pull_request_target` | No | Not supported. The token service refuses this event. |
-| `merge_group` | No | Same reason as `pull_request`. |
+| `pull_request_target` | No | Not supported. The workflow refuses this event and the job fails. |
+| `merge_group` | No | Not supported by this release. No setup for it exists yet. The workflow does not refuse it. |
 
 ## Privacy and limits
 
@@ -159,4 +159,4 @@ tells you on the ticket.
 
 | Release | Commit |
 |---|---|
-| `org-member-check-v1.0.0` | Not released yet. |
+| `org-member-check-v1.0.0` | `430ce7b349249ebf0cce8616ddac810264e21c3d` |
