@@ -1,0 +1,274 @@
+name: Team member list
+
+# Reusable workflow. It gives a calling workflow the member logins of each
+# public team of the organization tenstorrent that the caller names. The
+# answer is the output `teams` (a JSON array) and the output `refused_count`.
+# Documentation: workflows/team-member-list.md.
+#
+# Only this job holds the GitHub token. The caller gets only the lists.
+#
+# Rules of this workflow:
+# - Each calling repository needs an OSPO setup for this workflow. Ask OSPO
+#   with a ticket in the OSPO Jira project.
+# - Callers pin this file to the full commit SHA of a release
+#   (team-member-list-vX.Y.Z) and put the tag in a comment.
+# - The caller gives bare lowercase team slugs in the input `teams`. The
+#   organization is fixed to tenstorrent. The input is data. It must not come
+#   from comment text or other free user input.
+# - Only the events issue_comment, workflow_run and workflow_dispatch are
+#   allowed. Any other event fails the job.
+# - Only a team with the privacy `closed` (a visible team) is listed. A secret
+#   team, an unknown team and a team that cannot be read are refused in the
+#   same way: `members` is null and no reason is given.
+# - A team read that answers HTTP 404 or 403 is a refusal. On any other error
+#   (sign-in, network, any other HTTP status, a cap) the job fails. It never answers with a partial list.
+# - The job prints counts only. It prints no login, no member list and no
+#   reason for a refusal. The output itself is plain and shows in the run log
+#   of the caller. Repository logs can be public.
+# - pull_request_target is not supported.
+# - No checkout. The job runs no code of the caller.
+
+on:
+  workflow_call:
+    inputs:
+      teams:
+        description: 'JSON array of bare lowercase team slugs of the organization tenstorrent, for example ["team-a","team-b"]. At most 40 after removal of duplicates.'
+        type: string
+        required: true
+    outputs:
+      teams:
+        description: 'JSON array. One entry for each team, in the order given, without duplicates: {"team": "<slug>", "members": ["<login>", ...]}. A refused team has "members": null.'
+        value: ${{ jobs.list.outputs.teams }}
+      refused_count:
+        description: Number of refused teams.
+        value: ${{ jobs.list.outputs.refused_count }}
+
+permissions: {}
+
+jobs:
+  list:
+    name: List team members
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+    # The outputs are written by the last step only, after the token is revoked.
+    outputs:
+      teams: ${{ steps.finish.outputs.teams }}
+      refused_count: ${{ steps.finish.outputs.refused_count }}
+    steps:
+      # Checks the caller and the input before any sign-in. The input goes in
+      # through env:, never into the script text. Nothing here prints a value.
+      - name: Check caller and input
+        id: guard
+        shell: bash
+        env:
+          OWNER: ${{ github.repository_owner }}
+          EVENT_NAME: ${{ github.event_name }}
+          TEAMS: ${{ inputs.teams }}
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error title=team-member-list::$1"
+            exit 1
+          }
+          [ "$OWNER" = tenstorrent ] || fail "Only repositories of the organization tenstorrent can call this workflow."
+          case "$EVENT_NAME" in
+            issue_comment | workflow_run | workflow_dispatch) ;;
+            *) fail "This event is not supported." ;;
+          esac
+          [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] ||
+            fail "This run has no GitHub identity token. Give the calling job 'permissions: id-token: write'."
+          [ -n "$TEAMS" ] || fail "The input teams is empty."
+          dir="$RUNNER_TEMP/team-member-list"
+          mkdir -m 700 "$dir"
+          # Parse once. Exactly one JSON value, an array of strings, not empty.
+          # Any other input (also more than one value) is a bad input.
+          printf '%s' "$TEAMS" |
+            jq -s -c 'if length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; type == "string")) then .[0] else error("bad") end' >"$dir/input.json" 2>/dev/null ||
+            fail "The input teams must be a JSON array of team slugs. It must not be empty."
+          # \A and \z: no line anchors, so a slug with a line break fails.
+          jq -e 'all(.[]; test("\\A[a-z0-9][a-z0-9_.-]{0,99}\\z"))' "$dir/input.json" >/dev/null 2>&1 ||
+            fail "A team slug is not valid. Use bare lowercase slugs."
+          # Remove duplicates. Keep the first position.
+          jq -c 'reduce .[] as $s ([]; if index([$s]) then . else . + [$s] end)' "$dir/input.json" >"$dir/slugs.json"
+          n="$(jq 'length' "$dir/slugs.json")"
+          [ "$n" -le 40 ] || fail "Too many teams. The limit is 40, after removal of duplicates."
+          echo "Caller and input checked. Teams: $n."
+
+      # Short names. The shared action makes the full names from the calling
+      # repository.
+      - name: Get token
+        id: vault
+        uses: tenstorrent/.github/actions/vault-secrets@8f2f581a6813d822db3441fe22292b38fc5362bd # vault-secrets-v1.2.0
+        with:
+          role: team-member-list
+          github-token: team-member-list
+
+      - name: Read teams
+        id: collect
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.vault.outputs.token }}
+          ORG: tenstorrent
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error title=team-member-list::$1"
+            exit 1
+          }
+          [ -n "$GH_TOKEN" ] || fail "The token is empty."
+          dir="$RUNNER_TEMP/team-member-list"
+          body="$dir/body.json"
+          hdrs="$dir/headers.txt"
+          members="$dir/members.txt"
+          team_cap=500
+          total_cap=2000
+
+          # One GET request. Prints only the HTTP status (000 when no answer).
+          # The response headers go to $hdrs (the rate-limit check uses them).
+          # The token goes in a header read from a pipe, never in argv.
+          # No -L: a redirect is an error here, not an answer.
+          # curl retries a timeout and HTTP 408, 429, 500, 502, 503, 504 two times.
+          get() {
+            local code rc=0
+            code="$(curl -sS --connect-timeout 5 --max-time 20 --retry 2 --retry-max-time 40 \
+              -o "$body" -D "$hdrs" -w '%{http_code}' \
+              -H @<(printf 'Authorization: Bearer %s\n' "$GH_TOKEN") \
+              -H 'Accept: application/vnd.github+json' \
+              -H 'X-GitHub-Api-Version: 2022-11-28' \
+              "$GITHUB_API_URL$1")" || rc=$?
+            [ "$rc" -eq 0 ] || code=000
+            printf '%s' "$code"
+          }
+
+          # Reads the team record. Sets t_id to the numeric id only when the
+          # answer is HTTP 200 and the privacy is exactly "closed". Otherwise
+          # t_id is empty (a refusal). HTTP 404 and 403 are refusals, and the
+          # reason is not kept. A 403 with a rate-limit header fails the job.
+          # A 200 answer that is not exactly one JSON object fails the job.
+          # Every other result fails the job. The function always returns 0
+          # and the caller does not use it in a condition, so an error inside
+          # it stops the job (set -e is active).
+          team_info() {
+            local code
+            t_id=""
+            code="$(get "/orgs/$ORG/teams/$1")"
+            case "$code" in
+              200) ;;
+              404) return 0 ;;
+              403)
+                # Header names are matched without case. A line end CR counts as space.
+                if grep -qiE '^(retry-after:|x-ratelimit-remaining:[[:space:]]*0[[:space:]]*$)' "$hdrs"; then
+                  fail "GitHub answered with a rate limit to a team read."
+                fi
+                return 0
+                ;;
+              *) fail "GitHub answered HTTP $code to a team read." ;;
+            esac
+            t_id="$(jq -s -r 'if length == 1 and (.[0] | type) == "object" then (.[0] | if (.id | type) == "number" and .privacy == "closed" then (.id | tostring) else "" end) else error("bad") end' "$body" 2>/dev/null)" ||
+              fail "A team read gave an unexpected answer."
+          }
+
+          # Reads all members of a team to $members, one JSON string for each
+          # line, without duplicate logins (first position kept). Pages are built
+          # from the page number. The Link header is not used. Sets m_n. Any
+          # failure fails the job.
+          read_members() {
+            local page=1 code n
+            : >"$members"
+            m_n=0
+            while :; do
+              [ "$page" -le 7 ] || fail "A member read has too many pages."
+              code="$(get "/orgs/$ORG/teams/$1/members?per_page=100&page=$page")"
+              [ "$code" = 200 ] || fail "GitHub answered HTTP $code to a member read."
+              n="$(jq -e 'if type == "array" and all(.[]; (.login | type) == "string" and (.login | length) > 0) then length else error("bad") end' "$body" 2>/dev/null)" ||
+                fail "A member read gave an unexpected answer."
+              jq -c '.[].login' "$body" >>"$members"
+              awk '!seen[$0]++' "$members" >"$members.new"
+              mv "$members.new" "$members"
+              m_n="$(awk 'END { print NR }' "$members")"
+              [ "$m_n" -le "$team_cap" ] || fail "A team has more than $team_cap members."
+              [ $((total + m_n)) -le "$total_cap" ] || fail "The teams have more than $total_cap members in total."
+              [ "$n" -ge 100 ] || break
+              page=$((page + 1))
+            done
+          }
+
+          asked=0
+          accepted=0
+          refused=0
+          total=0
+          while IFS= read -r slug; do
+            asked=$((asked + 1))
+            entry="$dir/entry.$asked.json"
+            team_info "$slug"
+            if [ -n "$t_id" ]; then
+              first_id="$t_id"
+              read_members "$slug"
+              # The team can change while the members are read. Read it again.
+              team_info "$slug"
+              if [ -n "$t_id" ] && [ "$t_id" = "$first_id" ]; then
+                jq -s -c --arg team "$slug" '{team: $team, members: .}' "$members" >"$entry"
+                accepted=$((accepted + 1))
+                total=$((total + m_n))
+                continue
+              fi
+            fi
+            jq -n -c --arg team "$slug" '{team: $team, members: null}' >"$entry"
+            refused=$((refused + 1))
+          done < <(jq -r '.[]' "$dir/slugs.json")
+          rm -f "$members" "$members.new" "$body" "$hdrs"
+          echo "Teams asked: $asked. Accepted: $accepted. Refused: $refused. Members in total: $total."
+
+      # Revokes the token also when a step failed. A failed revoke is a
+      # warning only: the token expires on its own (GitHub App installation
+      # tokens last at most one hour). If the shared action fails after it got
+      # a token, its output is empty and this step cannot revoke it.
+      - name: Revoke token
+        if: always() && steps.vault.outputs.token != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.vault.outputs.token }}
+        run: |
+          set -uo pipefail
+          rc=0
+          code="$(curl -sS --connect-timeout 5 --max-time 15 -o /dev/null -w '%{http_code}' \
+            -X DELETE \
+            -H @<(printf 'Authorization: Bearer %s\n' "$GH_TOKEN") \
+            -H 'Accept: application/vnd.github+json' \
+            -H 'X-GitHub-Api-Version: 2022-11-28' \
+            "$GITHUB_API_URL/installation/token")" || rc=$?
+          [ "$rc" -eq 0 ] || code=000
+          if [ "$code" = 204 ]; then
+            echo "Token revoked."
+          else
+            echo "::warning title=team-member-list::Token revoke answered HTTP $code."
+          fi
+
+      # Writes the outputs only if the read step succeeded. Always deletes the
+      # files. If the job fails, the caller gets no output.
+      - name: Write outputs
+        id: finish
+        if: always()
+        shell: bash
+        env:
+          COLLECT: ${{ steps.collect.outcome }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/team-member-list"
+          if [ "$COLLECT" = success ]; then
+            n="$(jq 'length' "$dir/slugs.json")"
+            files=()
+            for i in $(seq 1 "$n"); do
+              files+=("$dir/entry.$i.json")
+            done
+            teams="$(jq -s -c '.' "${files[@]}")"
+            refused="$(jq 'map(select(.members == null)) | length' <<<"$teams")"
+            {
+              echo "teams=$teams"
+              echo "refused_count=$refused"
+            } >>"$GITHUB_OUTPUT"
+            echo "Outputs written."
+          fi
+          rm -rf "$dir"
