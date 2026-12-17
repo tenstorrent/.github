@@ -9,6 +9,15 @@ the organization `tenstorrent` (`true` or `false`). Callers pin a release by
 commit SHA, and each calling repository needs an OSPO setup. See
 [org-member-check.md](org-member-check.md).
 
+## Team member list (reusable workflow)
+
+**File:** `.github/workflows/team-member-list.yml`
+
+A reusable workflow that gives a caller the members of the public teams of
+the organization `tenstorrent` that the caller names. A refused team (not public, not found or not readable) has `"members": null` in the answer. Callers pin a release by
+commit SHA, and each calling repository needs an OSPO setup. See
+[team-member-list.md](team-member-list.md).
+
 ## Set "Opened On" in Project
 
 **File:** `set-opened-on.yaml`
