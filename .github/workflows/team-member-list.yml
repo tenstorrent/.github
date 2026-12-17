@@ -182,7 +182,7 @@ jobs:
               [ "$page" -le 7 ] || fail "A member read has too many pages."
               code="$(get "/orgs/$ORG/teams/$1/members?per_page=100&page=$page")"
               [ "$code" = 200 ] || fail "GitHub answered HTTP $code to a member read."
-              n="$(jq -e 'if type == "array" and all(.[]; (.login | type) == "string" and (.login | length) > 0) then length else error("bad") end' "$body" 2>/dev/null)" ||
+              n="$(jq -s -e 'if length == 1 and (.[0] | type == "array" and all(.[]; (.login | type) == "string" and (.login | length) > 0)) then .[0] | length else error("bad") end' "$body" 2>/dev/null)" ||
                 fail "A member read gave an unexpected answer."
               jq -c '.[].login' "$body" >>"$members"
               awk '!seen[$0]++' "$members" >"$members.new"

@@ -15,7 +15,7 @@ commit SHA, and each calling repository needs an OSPO setup. See
 
 A reusable workflow that gives a caller the members of the public teams of
 the organization `tenstorrent` that the caller names. A team that is not
-public or not found has no members in the answer. Callers pin a release by
+public or not found has `"members": null` in the answer. Callers pin a release by
 commit SHA, and each calling repository needs an OSPO setup. See
 [team-member-list.md](team-member-list.md).
 

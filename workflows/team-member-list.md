@@ -185,7 +185,7 @@ Example for a caller job:
         env:
           TEAMS: ${{ needs.members.outputs.teams }}
         run: |
-          jq -r '.[].members // [] | .[]' <<<"$TEAMS" |
+          jq -r '[.[].members // [] | .[]] | unique | .[]' <<<"$TEAMS" |
             while IFS= read -r login; do
               echo "::add-mask::$login"
             done
