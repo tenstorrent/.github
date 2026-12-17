@@ -209,7 +209,7 @@ the first step that prints it.
 | `A team has more than 500 members.` or `The teams have more than 2000 members in total.` | A limit. | Ask for fewer or smaller teams. |
 | `The token is empty.` | The sign-in gave no token. | Ask on your OSPO ticket. |
 | `GitHub answered HTTP <code> to a team read.` | GitHub error or network error on the read of a team. (HTTP 404 and 403 are not a failure. They refuse the team. A 403 with a rate limit is a failure, see below.) | Run the job again. If it fails again, ask on your OSPO ticket. |
-| `GitHub answered with a rate limit to a team read.` | GitHub answered HTTP 403 with a rate-limit header (`retry-after`, or `x-ratelimit-remaining: 0`). | Run the job again later. If it fails again, ask on your OSPO ticket. |
+| `GitHub answered with a rate limit to a team read.` | GitHub answered HTTP 403 with a rate-limit header (`retry-after`, or `x-ratelimit-remaining: 0`). A 403 whose JSON message has the text "rate limit" counts in the same way. | Run the job again later. If it fails again, ask on your OSPO ticket. |
 | `A team read gave an unexpected answer.` | GitHub answered HTTP 200, but the body is empty, has more than one JSON value, or is not one JSON object. | Run the job again. If it fails again, ask on your OSPO ticket. |
 | `A member read has too many pages.` | A team read of members did not end at the expected size. | Run the job again. If it fails again, ask on your OSPO ticket. |
 | `GitHub answered HTTP <code> to a member read.` | GitHub error or network error. | Run the job again. If it fails again, ask on your OSPO ticket. |

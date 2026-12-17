@@ -145,7 +145,8 @@ jobs:
           # Reads the team record. Sets t_id to the numeric id only when the
           # answer is HTTP 200 and the privacy is exactly "closed". Otherwise
           # t_id is empty (a refusal). HTTP 404 and 403 are refusals, and the
-          # reason is not kept. A 403 with a rate-limit header fails the job.
+          # reason is not kept. A 403 with a rate-limit header, or with the text "rate limit" in the
+          # JSON field .message, fails the job.
           # A 200 answer that is not exactly one JSON object fails the job.
           # Every other result fails the job. The function always returns 0
           # and the caller does not use it in a condition, so an error inside
@@ -160,6 +161,12 @@ jobs:
               403)
                 # Header names are matched without case. A line end CR counts as space.
                 if grep -qiE '^(retry-after:|x-ratelimit-remaining:[[:space:]]*0[[:space:]]*$)' "$hdrs"; then
+                  fail "GitHub answered with a rate limit to a team read."
+                fi
+                # A secondary rate limit can come without headers. Then the
+                # JSON field .message has the text "rate limit". A body that is
+                # not JSON, or has no string .message, counts as no text.
+                if jq -e -s 'length == 1 and (.[0] | type) == "object" and (.[0].message | type) == "string" and (.[0].message | test("rate limit"; "i"))' "$body" >/dev/null 2>&1; then
                   fail "GitHub answered with a rate limit to a team read."
                 fi
                 return 0

@@ -4,7 +4,7 @@ name: Team member list test
 # (workflow_dispatch). It is kept for later use. It prints counts only.
 #
 # No step takes the output `teams` in, so the logins do not show in the log
-# of this workflow. The step "Print refused count" takes only the number of
+# of this workflow. The step "Print refused_count" takes only the number of
 # refused teams in through env:.
 #
 # The member count of a test comes from the line "Members in total" in the log
@@ -49,5 +49,5 @@ jobs:
         env:
           REFUSED_COUNT: ${{ needs.list.outputs.refused_count }}
         run: |
-          [[ "$REFUSED_COUNT" =~ ^[0-9]+$ ]] || { echo "refused_count is not a number."; exit 1; }
+          [[ "$REFUSED_COUNT" =~ ^[0-9]+$ ]] || { echo "::error::refused_count is not a number."; exit 1; }
           echo "Refused count: $REFUSED_COUNT"

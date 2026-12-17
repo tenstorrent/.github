@@ -14,8 +14,7 @@ commit SHA, and each calling repository needs an OSPO setup. See
 **File:** `.github/workflows/team-member-list.yml`
 
 A reusable workflow that gives a caller the members of the public teams of
-the organization `tenstorrent` that the caller names. A team that is not
-public or not found has `"members": null` in the answer. Callers pin a release by
+the organization `tenstorrent` that the caller names. A refused team (not public, not found or not readable) has `"members": null` in the answer. Callers pin a release by
 commit SHA, and each calling repository needs an OSPO setup. See
 [team-member-list.md](team-member-list.md).
 
