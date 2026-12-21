@@ -2,7 +2,9 @@ name: Org member check
 
 # Reusable workflow. It tells a calling workflow if one GitHub account is a
 # member of the organization tenstorrent. The answer is the output `member`,
-# `true` or `false`. Documentation: workflows/org-member-check.md.
+# `true` or `false`. With the input `team`, the output `team-member` also
+# tells if the account is an active member of that team.
+# Documentation: workflows/org-member-check.md.
 #
 # Only this job holds the GitHub token. The caller gets only the answer.
 #
@@ -22,6 +24,13 @@ name: Org member check
 #   account, else the job fails.
 # - On any error (sign-in, network, an unexpected HTTP status) the job fails.
 #   It never answers `false` on an error. An empty output is an error.
+# - `team` must be in ALLOWED_TEAMS below. A team that does not exist, that
+#   the token cannot see, or that has child teams fails the job. When
+#   `member` is `false`, `team-member` is `false` and no team request is sent.
+# - `role` selects the OSPO setup: org-member-check (default) or
+#   org-member-check-<name>. Any other value fails the job before the sign-in.
+# - `role` and `team` are normal inputs, not secrets. They reach the shell
+#   only through env:.
 # - pull_request_target is not supported.
 # - The job prints no login, no id and no answer. Repository logs can be public.
 # - No checkout. The job runs no code of the caller.
@@ -35,12 +44,32 @@ on:
       user-id:
         description: Numeric GitHub user id of the account to check (preferred). If login is also given, both must name the same account.
         required: false
+    inputs:
+      role:
+        description: "Name of the OSPO setup to use: org-member-check (default) or org-member-check-<name>. Use the name that OSPO gives on your ticket."
+        required: false
+        type: string
+        default: org-member-check
+      team:
+        description: "Optional. Slug of a team of tenstorrent. It must be in the allowed list of this workflow. Not secret."
+        required: false
+        type: string
+        default: ""
     outputs:
       member:
         description: "`true` if the account is a member of the organization tenstorrent, else `false`."
         value: ${{ jobs.check.outputs.member }}
+      team-member:
+        description: "Empty when no team is given. Else `true` if the account is an active member of the team, else `false`."
+        value: ${{ jobs.check.outputs.team-member }}
 
 permissions: {}
+
+# The teams that a caller may give in `team`. Team slugs of tenstorrent,
+# separated by spaces or commas. A team that is not in this list fails the
+# job before the sign-in. A change of this list needs a new release.
+env:
+  ALLOWED_TEAMS: regression-approve # ALLOWED_TEAMS: decided by OSPO
 
 jobs:
   check:
@@ -58,6 +87,7 @@ jobs:
     # drop the answer. The guard step refuses such a login.
     outputs:
       member: ${{ steps.guard.outputs.member || steps.ask.outputs.member }}
+      team-member: ${{ steps.guard.outputs.team-member || steps.ask.outputs.team-member }}
     steps:
       # Checks the caller and the values before any sign-in. A value that does
       # not match the GitHub form cannot be a member: the answer is false and
@@ -70,16 +100,45 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           LOGIN: ${{ secrets.login }}
           USER_ID: ${{ secrets.user-id }}
+          ROLE: ${{ inputs.role }}
+          TEAM: ${{ inputs.team }}
         run: |
           set -euo pipefail
           if [ "$OWNER" != tenstorrent ]; then
             echo "::error title=org-member-check::Only repositories of the organization tenstorrent can call this workflow."
             exit 1
           fi
-          # Not supported, in every case.
+          # Not supported, in every case. If OSPO allows pull_request_target
+          # later, this test is the line to change.
           if [ "$EVENT_NAME" = pull_request_target ]; then
             echo "::error title=org-member-check::pull_request_target is not supported."
             exit 1
+          fi
+          # The OSPO setup to sign in with. The messages never show the value.
+          role_re='^org-member-check(-[a-z0-9]+)*$'
+          if [ -z "$ROLE" ]; then
+            echo "::error title=org-member-check::The input role is empty. Leave it out, or give the name that OSPO gave on your ticket."
+            exit 1
+          fi
+          if ! [[ "$ROLE" =~ $role_re ]]; then
+            echo "::error title=org-member-check::The input role is not valid. It must be org-member-check or org-member-check-<name>, with <name> in lower case letters and digits."
+            exit 1
+          fi
+          # The team: a valid slug, and in ALLOWED_TEAMS.
+          if [ -n "$TEAM" ]; then
+            slug_re='^[a-z0-9][a-z0-9-]*$'
+            if ! [[ "$TEAM" =~ $slug_re ]]; then
+              echo "::error title=org-member-check::The input team is not a valid team slug. Give the slug of the team: lower case letters, digits and '-'."
+              exit 1
+            fi
+            allowed=" $(printf '%s' "$ALLOWED_TEAMS" | tr ',\t\n' '   ') "
+            case "$allowed" in
+              *" $TEAM "*) ;;
+              *)
+                echo "::error title=org-member-check::The input team is not in the allowed list of this workflow. Ask OSPO on your ticket."
+                exit 1
+                ;;
+            esac
           fi
           if [ -z "$LOGIN" ] && [ -z "$USER_ID" ]; then
             echo "::error title=org-member-check::Give the secret login, the secret user-id, or both."
@@ -128,17 +187,21 @@ jobs:
           echo "valid=$valid" >>"$GITHUB_OUTPUT"
           if [ "$valid" = false ]; then
             echo "member=false" >>"$GITHUB_OUTPUT"
+            if [ -n "$TEAM" ]; then
+              echo "team-member=false" >>"$GITHUB_OUTPUT"
+            fi
           fi
           echo "Caller and values checked."
 
       # Short names. The shared action makes the full names from the calling
-      # repository.
+      # repository. The guard step checked `role`; the action reads it
+      # through env:. The token name is fixed.
       - name: Get token
         id: vault
         if: steps.guard.outputs.valid == 'true'
         uses: tenstorrent/.github/actions/vault-secrets@8f2f581a6813d822db3441fe22292b38fc5362bd # vault-secrets-v1.2.0
         with:
-          role: org-member-check
+          role: ${{ inputs.role }}
           github-token: org-member-check
 
       - name: Ask GitHub
@@ -149,6 +212,7 @@ jobs:
           GH_TOKEN: ${{ steps.vault.outputs.token }}
           LOGIN: ${{ secrets.login }}
           USER_ID: ${{ secrets.user-id }}
+          TEAM: ${{ inputs.team }}
           ORG: tenstorrent
         run: |
           set -euo pipefail
@@ -175,7 +239,60 @@ jobs:
             [ "$rc" -eq 0 ] || code=000
             printf '%s' "$code"
           }
+
+          # Team check, only when team is given and the account is a member.
+          # Sets team_member. Any status that is not listed fails the job: a
+          # team that does not exist or that the token cannot see is never
+          # "not a member". Prints nothing: a log line here would show that
+          # the account is a member.
+          team_member=""
+          team_check() {
+            local code state children
+            code="$(get "/orgs/$ORG/teams/$TEAM")"
+            [ "$code" = 200 ] || fail "GitHub answered HTTP $code to the team lookup."
+
+            # ---- Child teams: BEGIN ----
+            # The membership request below also counts the members of child
+            # teams. Rule: a team with child teams is refused. To let members
+            # of child teams count, remove this block.
+            code="$(get "/orgs/$ORG/teams/$TEAM/teams?per_page=1")"
+            [ "$code" = 200 ] || fail "GitHub answered HTTP $code to the child team lookup."
+            children="$(jq -r 'if type == "array" then length else "error" end' "$body")" \
+              || fail "The child team lookup gave no valid answer."
+            # An empty body or a body that is not a list gives no number.
+            [[ "$children" =~ ^[0-9]+$ ]] || fail "The child team lookup gave no valid answer."
+            [ "$children" = 0 ] || fail "The team has child teams. This workflow does not check a team with child teams."
+            # ---- Child teams: END ----
+
+            # 200 with state active: member. 200 with state pending (an open
+            # invitation) or 404: not a member.
+            code="$(get "/orgs/$ORG/teams/$TEAM/memberships/$login")"
+            case "$code" in
+              200)
+                state="$(jq -r 'if type == "object" then (.state // "") else "" end' "$body")" \
+                  || fail "The team membership check gave no valid answer."
+                case "$state" in
+                  active) team_member=true ;;
+                  pending) team_member=false ;;
+                  *) fail "The team membership check gave no known state." ;;
+                esac
+                ;;
+              404) team_member=false ;;
+              *) fail "GitHub answered HTTP $code to the team membership check." ;;
+            esac
+          }
+
+          # Writes the answers. When member is false, team-member is false
+          # and no team request is sent.
           answer() {
+            if [ -n "$TEAM" ]; then
+              if [ "$1" = true ]; then
+                team_check
+              else
+                team_member=false
+              fi
+              echo "team-member=$team_member" >>"$GITHUB_OUTPUT"
+            fi
             echo "member=$1" >>"$GITHUB_OUTPUT"
             echo "Done."
             exit 0
@@ -184,6 +301,7 @@ jobs:
           # With both values, an unknown id or a non-user account cannot name
           # the same account as the login: a caller error, not false.
           mismatch="The secrets login and user-id do not name the same user account."
+          # shellcheck disable=SC2153 # LOGIN comes from env:.
           login="$LOGIN"
           if [ -n "$USER_ID" ]; then
             code="$(get "/user/$USER_ID")"
@@ -200,6 +318,9 @@ jobs:
               [ -z "$login" ] || fail "$mismatch"
               answer false
             fi
+            # The login goes into URLs. A user login has letters, digits and
+            # '-'; a managed user login can also have '_'.
+            [[ "$id_login" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || fail "The user id lookup gave a login that is not valid."
             if [ -n "$login" ]; then
               lower_a="$(printf '%s' "$login" | tr '[:upper:]' '[:lower:]')"
               lower_b="$(printf '%s' "$id_login" | tr '[:upper:]' '[:lower:]')"
