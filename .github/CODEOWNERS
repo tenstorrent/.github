@@ -10,6 +10,8 @@
 # Reusable org member check and its documentation.
 /.github/workflows/org-member-check.yml      @jbakerTT
 /workflows/org-member-check.md               @jbakerTT
+/.github/workflows/org-member-check-test.yml @jbakerTT
+/workflows/tests/org-member-check/           @jbakerTT
 /.github/workflows/team-member-list.yml      @jbakerTT
 /.github/workflows/team-member-list-test.yml @jbakerTT
 /workflows/team-member-list.md               @jbakerTT
