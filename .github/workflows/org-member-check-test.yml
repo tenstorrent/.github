@@ -1,0 +1,38 @@
+name: Test org-member-check workflow
+
+# Offline tests of the reusable workflow .github/workflows/org-member-check.yml.
+# The test script takes the run: blocks out of the workflow file and runs them
+# with a fake curl. No sign-in, no OIDC token, no GitHub API request, no
+# secret. See the header of workflows/tests/org-member-check/cases.sh.
+#
+# The tests compare with the v1.0.0 file, read from its commit. So the
+# checkout fetches the full history.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/org-member-check.yml"
+      - ".github/workflows/org-member-check-test.yml"
+      - "workflows/tests/org-member-check/**"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: org-member-check-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: bash workflows/tests/org-member-check/cases.sh
+      - name: shellcheck
+        run: shellcheck workflows/tests/org-member-check/*.sh
