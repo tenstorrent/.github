@@ -154,6 +154,8 @@ A workflow started by the `pull_request` event of a fork never has an identity t
   between (a new id, or it is no longer public), it is refused.
 - Limits: 40 teams, 500 members for each team, 2000 members in total. A team
   or a total above a limit fails the job.
+  A team counts to the total only after the second read accepts it. A refused
+  team adds nothing.
 - The workflow reads the members page by page. If a team changes during the
   read, the list can miss a member that moved between pages.
 - A login that GitHub gives twice for one team is listed once.

@@ -464,6 +464,24 @@ accepted tq-a 1 2; route "GET $ORGP/tq-b" 404 0 - "$FX/bodies/not-found.json"; a
 team tq-d team-secret-101.json; route "GET $ORGP/tq-e" 403 0 "$FX/headers/plain-403.txt" "$FX/bodies/forbidden.json"
 expect_ok "$(jq -nc --argjson a "$(logins 1 2)" '[{team:"tq-e",members:null},{team:"tq-a",members:$a},{team:"tq-b",members:null},{team:"tq-c",members:[]},{team:"tq-d",members:null}]')" 3
 
+# R25 to R27: the total counts a team only after the second team read accepts it.
+agg4() { local i; for i in 1 2 3 4; do accepted "tq-a$i" 1 500; done; }
+agg4_exp() { jq -nc --argjson m "$(logins 1 500)" '[{team:"tq-a1",members:$m},{team:"tq-a2",members:$m},{team:"tq-a3",members:$m},{team:"tq-a4",members:$m},{team:"tq-b",members:null}]'; }
+while IFS='|' read -r label st hd bd; do
+  new_case "R25 total at 2000, then a team the second read refuses ($label): job passes, team is null"; TEAMS='["tq-a1","tq-a2","tq-a3","tq-a4","tq-b"]'
+  agg4; team tq-b team-closed-101.json 1; pages tq-b 1 100
+  route "GET $ORGP/tq-b#2" "$st" 0 "$FX/headers/$hd" "$FX/bodies/$bd"
+  expect_ok "$(agg4_exp)" 1
+done <<'EOF2'
+turned secret|200|ok-200.txt|team-secret-101.json
+404|404|plain-404.txt|not-found.json
+EOF2
+new_case "R27 control: total over 2000 with a team the second read accepts still fails"; TEAMS='["tq-a1","tq-a2","tq-a3","tq-a4","tq-b"]'
+agg4; team tq-b team-closed-101.json 1; pages tq-b 1 100
+route "GET $ORGP/tq-b#2" 200 0 "$FX/headers/ok-200.txt" "$FX/bodies/team-closed-101.json"
+expect_fail_read "$E_TOTALCAP"
+# Exactly 2000 with an accepted team is covered by R03.
+
 echo "== Read step: failures (fail closed, no output)"
 while IFS='|' read -r label st rc hd bd msg; do
   new_case "R30 team read: $label fails the job"; TEAMS='["tq-alpha","tq-bravo"]'; accepted tq-alpha 1 3

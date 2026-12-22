@@ -200,7 +200,6 @@ jobs:
               mv "$members.new" "$members"
               m_n="$(awk 'END { print NR }' "$members")"
               [ "$m_n" -le "$team_cap" ] || fail "A team has more than $team_cap members."
-              [ $((total + m_n)) -le "$total_cap" ] || fail "The teams have more than $total_cap members in total."
               [ "$n" -ge 100 ] || break
               page=$((page + 1))
             done
@@ -220,6 +219,8 @@ jobs:
               # The team can change while the members are read. Read it again.
               team_info "$slug"
               if [ -n "$t_id" ] && [ "$t_id" = "$first_id" ]; then
+                # Only an accepted team counts to the total.
+                [ $((total + m_n)) -le "$total_cap" ] || fail "The teams have more than $total_cap members in total."
                 jq -s -c --arg team "$slug" '{team: $team, members: .}' "$members" >"$entry"
                 accepted=$((accepted + 1))
                 total=$((total + m_n))
