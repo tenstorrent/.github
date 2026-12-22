@@ -71,6 +71,9 @@ Rules:
   a branch or a tag name. OSPO sets up the token for that commit only. To get
   the commit of a release, run
   `gh api repos/tenstorrent/.github/commits/team-member-list-v1.0.0 --jq .sha`.
+  The test caller in this repository calls the workflow by local path. It has
+  its own access setup, bound to `main`, so it is not pinned to a release
+  commit.
 - The calling job needs `permissions: id-token: write`. It needs no other
   permission.
 - The input is data. Set it in the caller file. Do not build it from comment

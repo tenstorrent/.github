@@ -24,9 +24,9 @@ jobs:
   list:
     permissions:
       id-token: write
-    # Open point for the grant: a local path gives a `job_workflow_ref` on the
-    # branch, not on the release commit. Decide with the grant whether to pin
-    # the release commit here in a follow-up change.
+    # The test caller calls the shared workflow by local path. A caller in the
+    # same repository cannot be pinned to a release commit. Its access setup is
+    # bound to this file and to the shared workflow file on `main`.
     uses: ./.github/workflows/team-member-list.yml
     with:
       teams: ${{ inputs.teams }}
