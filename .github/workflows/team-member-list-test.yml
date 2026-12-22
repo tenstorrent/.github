@@ -49,5 +49,7 @@ jobs:
         env:
           REFUSED_COUNT: ${{ needs.list.outputs.refused_count }}
         run: |
+          # Byte rules for the pattern, in any locale of the runner.
+          export LC_ALL=C
           [[ "$REFUSED_COUNT" =~ ^[0-9]+$ ]] || { echo "::error::refused_count is not a number."; exit 1; }
           echo "Refused count: $REFUSED_COUNT"

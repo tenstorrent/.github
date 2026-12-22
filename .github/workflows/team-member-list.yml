@@ -67,6 +67,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           TEAMS: ${{ inputs.teams }}
         run: |
+          # Byte rules for every pattern, in any locale of the runner.
+          export LC_ALL=C
           set -euo pipefail
           fail() {
             echo "::error title=team-member-list::$1"
@@ -112,6 +114,8 @@ jobs:
           GH_TOKEN: ${{ steps.vault.outputs.token }}
           ORG: tenstorrent
         run: |
+          # Byte rules for every pattern, in any locale of the runner.
+          export LC_ALL=C
           set -euo pipefail
           fail() {
             echo "::error title=team-member-list::$1"
