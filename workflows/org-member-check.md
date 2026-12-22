@@ -101,7 +101,7 @@ jobs:
   member:
     permissions:
       id-token: write
-    uses: tenstorrent/.github/.github/workflows/org-member-check.yml@<commit of org-member-check-v1.1.0> # org-member-check-v1.1.0
+    uses: tenstorrent/.github/.github/workflows/org-member-check.yml@4f9b59edca537cc449ac62f3aa67b336f26fd455 # org-member-check-v1.1.0
     with:
       team: your-team                # must be in the allowed list
       role: org-member-check-labels  # the setup name from your OSPO ticket
@@ -257,4 +257,4 @@ tells you on the ticket.
 | Release | Commit |
 |---|---|
 | `org-member-check-v1.0.0` | `430ce7b349249ebf0cce8616ddac810264e21c3d` |
-| `org-member-check-v1.1.0` | Not released yet. |
+| `org-member-check-v1.1.0` | `4f9b59edca537cc449ac62f3aa67b336f26fd455` |
