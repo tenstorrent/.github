@@ -165,6 +165,11 @@ grep -qE '^  ALLOWED_TEAMS: [a-z0-9, -]+ # ALLOWED_TEAMS: decided by OSPO$' "$wo
 allowed_list="$(tsv_get "$W/env.workflow" ALLOWED_TEAMS)"
 team_ok="$(printf '%s' "$allowed_list" | tr ',' ' ' | awk '{ print $1 }')"
 [ -n "$team_ok" ] && ok || bad "ALLOWED_TEAMS is empty"
+# The patterns are ASCII only: LC_ALL=C is set before the first '=~'. (The
+# en_US.UTF-8 cases below find a missing LC_ALL=C on Linux, not on macOS.)
+for k in guard ask; do
+  awk '/^export LC_ALL=C$/ { c = 1 } /=~/ { exit } END { exit !c }' "$W/step.$k.run" && ok || bad "step $k: no LC_ALL=C before the first pattern"
+done
 # role and team reach the shell only through env: from inputs.
 for k in guard ask; do
   [ "$(tsv_get "$W/step.$k.env" TEAM)" = '${{ inputs.team }}' ] && ok || bad "step $k: TEAM not from inputs.team"
@@ -514,6 +519,9 @@ for t in -team Team UPPER team_x 'a/b' ../x 'x?y' 'x y' "$team_ok " 'x*' "$team_
   run_job; want_fail "The input team is not a valid team slug."; want_signin none; want_calls; end_case
 done
 
+new_case "team: letter that is not ASCII (en_US.UTF-8)"; C_LANG=en_US.UTF-8; team 'tëam'; C_LOGIN=$L_A
+run_job; want_fail "The input team is not a valid team slug."; want_signin none; want_calls; end_case
+
 for t in 'x$(touch canary)' 'x;touch canary' 'x`touch canary`' $'x\n::warning::injected'; do
   new_case "team: shell characters"; team "$t"; C_LOGIN=$L_A
   run_job; want_fail "The input team is not a valid team slug."; want_signin none; want_calls; want_no_canary
@@ -656,6 +664,12 @@ for bad_login in 'a/b' '../x' 'x?y=1' 'x y' '-x' 'x%2F' ''; do
   else want_fail "The user id lookup gave a login that is not valid."; fi
   want_calls "GET /user/$ID_B" "DELETE /installation/token"; end_case
 done
+new_case "user-id: lookup gives a login that is not ASCII (en_US.UTF-8)"; C_LANG=en_US.UTF-8; C_USER_ID=$ID_B; private 'usér'
+fixture GET "/user/$ID_B" 200 '{"login":"usér","type":"User"}'
+run_job; want_fail "The user id lookup gave a login that is not valid."; want_calls "GET /user/$ID_B" "DELETE /installation/token"; end_case
+new_case "login: not ASCII (en_US.UTF-8)"; C_LANG=en_US.UTF-8; C_LOGIN='usér'
+run_job; want_ok false ""; want_signin none; want_calls; end_case
+
 # Every form of a user login passes, also a managed user login with '_'.
 # One-character logins: q and 7 are in no fixed log line (privacy check).
 for good_login in test-user-c Test-User-C q 7 test_user_c test-user-c_ab "$(printf 'a%.0s' {1..39})"; do

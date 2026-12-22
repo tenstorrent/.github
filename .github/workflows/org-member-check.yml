@@ -104,6 +104,8 @@ jobs:
           TEAM: ${{ inputs.team }}
         run: |
           set -euo pipefail
+          # ASCII only: in some locales [a-z] also matches letters such as é.
+          export LC_ALL=C
           if [ "$OWNER" != tenstorrent ]; then
             echo "::error title=org-member-check::Only repositories of the organization tenstorrent can call this workflow."
             exit 1
@@ -216,6 +218,8 @@ jobs:
           ORG: tenstorrent
         run: |
           set -euo pipefail
+          # ASCII only, as in the guard step.
+          export LC_ALL=C
           fail() {
             echo "::error title=org-member-check::$1"
             exit 1
