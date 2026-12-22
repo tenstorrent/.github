@@ -43,6 +43,9 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
 workflow="$repo/.github/workflows/org-member-check.yml"
 v100_commit=430ce7b349249ebf0cce8616ddac810264e21c3d
+# The exact ALLOWED_TEAMS of this release. Written here on purpose, never read
+# from the workflow: a change of the allowed teams must also change this line.
+expected_teams='regression-approve'
 api=https://github-api.invalid
 dummy_token=dummy-token-not-real-0000
 work="$(mktemp -d)"
@@ -163,6 +166,7 @@ if [[ "$(cat "$W/step.vault.uses")" =~ ^tenstorrent/\.github/actions/vault-secre
 [ "$(grep -c 'ALLOWED_TEAMS:' "$workflow")" = 1 ] && ok || bad "ALLOWED_TEAMS is not one line with its marker"
 grep -qE '^  ALLOWED_TEAMS: [a-z0-9, -]+ # ALLOWED_TEAMS: decided by OSPO$' "$workflow" && ok || bad "ALLOWED_TEAMS line or marker comment"
 allowed_list="$(tsv_get "$W/env.workflow" ALLOWED_TEAMS)"
+[ "$allowed_list" = "$expected_teams" ] && ok || bad "ALLOWED_TEAMS is '$allowed_list', expected exactly '$expected_teams'"
 team_ok="$(printf '%s' "$allowed_list" | tr ',' ' ' | awk '{ print $1 }')"
 [ -n "$team_ok" ] && ok || bad "ALLOWED_TEAMS is empty"
 # The patterns are ASCII only: LC_ALL=C is set before the first '=~'. (The
