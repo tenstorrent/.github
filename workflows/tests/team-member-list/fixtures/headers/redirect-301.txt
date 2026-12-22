@@ -1,0 +1,3 @@
+HTTP/2 301
+location: http://api.stub.invalid/elsewhere
+

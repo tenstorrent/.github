@@ -1,0 +1,39 @@
+name: Test team-member-list workflow
+
+# Offline tests of the reusable workflow .github/workflows/team-member-list.yml.
+# The test script takes the run: blocks out of the workflow file and runs them
+# with a fake curl. No sign-in, no OIDC token, no GitHub API request, no
+# secret. See the header of workflows/tests/team-member-list/cases.sh.
+#
+# A case that needs actionlint or ruby prints SKIP when the tool is missing.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/team-member-list.yml"
+      - ".github/workflows/team-member-list-test.yml"
+      - ".github/workflows/team-member-list-tests.yml"
+      - ".github/CODEOWNERS"
+      - "workflows/team-member-list.md"
+      - "workflows/tests/team-member-list/**"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: team-member-list-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash workflows/tests/team-member-list/cases.sh
+      - name: shellcheck
+        run: shellcheck workflows/tests/team-member-list/cases.sh workflows/tests/team-member-list/stub/curl

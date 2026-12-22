@@ -15,6 +15,8 @@
 /.github/workflows/team-member-list.yml      @jbakerTT
 /.github/workflows/team-member-list-test.yml @jbakerTT
 /workflows/team-member-list.md               @jbakerTT
+/.github/workflows/team-member-list-tests.yml @jbakerTT
+/workflows/tests/team-member-list/           @jbakerTT
 
 # Shared action for short-lived Hugging Face tokens (OIDC) and its test workflow.
 /actions/hf-oidc-token/                      @jbakerTT

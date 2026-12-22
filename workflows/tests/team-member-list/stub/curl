@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Stub curl for the team-member-list tests. It makes no network call.
+#
+# It answers from a routes file ($STUB_ROUTES). Each line has 5 fields,
+# separated by a TAB:
+#   <key> <http-status> <curl-exit-code> <headers-file or -> <body-file or ->
+# <key> is "<METHOD> <path>" or "<METHOD> <path>#<n>" for the n-th call of
+# that key (n starts at 1). An "#n" line wins over a line without "#n".
+# When two lines have the same key, the last one wins.
+#
+# Records:
+#   $STUB_LOG     one line per call: the argv (the token must never be here)
+#   $STUB_HDRLOG  the request headers that curl got (also from -H @file)
+#   $STUB_ERR     stub problems: unknown option, unrouted call, bad URL
+#   $STUB_STATE/  call counters
+set -u
+log="${STUB_LOG:?}"
+hdrlog="${STUB_HDRLOG:?}"
+err="${STUB_ERR:?}"
+state="${STUB_STATE:?}"
+routes="${STUB_ROUTES:?}"
+
+{
+  printf 'ARGV'
+  for a in "$@"; do printf ' [%s]' "$a"; done
+  printf '\n'
+} >>"$log"
+
+out=""
+hdr=""
+wfmt=""
+method=GET
+url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -D) hdr="$2"; shift 2 ;;
+    -w) wfmt="$2"; shift 2 ;;
+    -X) method="$2"; shift 2 ;;
+    -H)
+      case "$2" in
+        @*) cat "${2#@}" >>"$hdrlog" ;;
+        *) printf '%s\n' "$2" >>"$hdrlog" ;;
+      esac
+      shift 2
+      ;;
+    --connect-timeout | --max-time | --retry | --retry-max-time) shift 2 ;;
+    -sS | -s | -S) shift ;;
+    -L | --location) echo "stub: -L used" >>"$err"; shift ;;
+    -*) echo "stub: unknown option $1" >>"$err"; shift ;;
+    *)
+      [ -z "$url" ] || echo "stub: more than one URL" >>"$err"
+      url="$1"
+      shift
+      ;;
+  esac
+done
+printf -- '---\n' >>"$hdrlog"
+
+base="${GITHUB_API_URL:-}"
+case "$url" in
+  "$base"/*) path="${url#"$base"}" ;;
+  *) echo "stub: URL outside the API base" >>"$err"; path="?" ;;
+esac
+key="$method $path"
+cf="$state/$(printf '%s' "$key" | cksum | awk '{print $1}')"
+n=$(($(cat "$cf" 2>/dev/null || echo 0) + 1))
+echo "$n" >"$cf"
+printf '%s\n' "$key" >>"$state/calls"
+
+line="$(awk -F'\t' -v k="$key#$n" '$1 == k { l = $0 } END { if (l != "") print l }' "$routes")"
+[ -n "$line" ] || line="$(awk -F'\t' -v k="$key" '$1 == k { l = $0 } END { if (l != "") print l }' "$routes")"
+if [ -z "$line" ]; then
+  echo "stub: unrouted call: $key (call $n)" >>"$err"
+  status=000
+  rc=7
+  hf=-
+  bf=-
+else
+  status="$(printf '%s' "$line" | cut -f2)"
+  rc="$(printf '%s' "$line" | cut -f3)"
+  hf="$(printf '%s' "$line" | cut -f4)"
+  bf="$(printf '%s' "$line" | cut -f5)"
+fi
+
+if [ "$rc" = 0 ]; then
+  if [ -n "$hdr" ]; then
+    if [ "$hf" != - ]; then cat "$hf" >"$hdr"; else printf 'HTTP/2 %s\r\n\r\n' "$status" >"$hdr"; fi
+  fi
+  if [ -n "$out" ]; then
+    if [ "$bf" != - ]; then cat "$bf" >"$out"; else : >"$out"; fi
+  fi
+else
+  status=000
+fi
+w="${wfmt//%\{http_code\}/$status}"
+printf '%s' "$w"
+exit "$rc"

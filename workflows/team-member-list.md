@@ -218,6 +218,14 @@ the first step that prints it.
 | `GitHub answered HTTP <code> to a member read.` | GitHub error or network error. | Run the job again. If it fails again, ask on your OSPO ticket. |
 | `A member read gave an unexpected answer.` | GitHub gave a member list in an unexpected form. | Run the job again. If it fails again, ask on your OSPO ticket. |
 
+## Tests
+
+Offline tests of the workflow are in `workflows/tests/team-member-list/`. They
+run the real `run:` blocks against a fake `curl`. Run them from the repository
+root with `bash workflows/tests/team-member-list/cases.sh`. The workflow
+`team-member-list-tests.yml` runs them on a pull request. They make no sign-in
+and no GitHub API request.
+
 ## Releases
 
 Each release has a tag `team-member-list-vX.Y.Z` and an immutable GitHub
