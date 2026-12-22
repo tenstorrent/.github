@@ -17,7 +17,8 @@ failure.
 
 Needs `bash`, `jq` and `python3` (standard library only). It uses `actionlint`
 and `ruby` only if they are installed. Without them, the cases that need them
-print `SKIP`. The CI workflow `.github/workflows/team-member-list-tests.yml`
+print `SKIP`. Without `ruby`, the YAML check A02 uses only the test
+extractor (a weaker check). The CI workflow `.github/workflows/team-member-list-offline-test.yml`
 does not install them.
 
 ## What it tests

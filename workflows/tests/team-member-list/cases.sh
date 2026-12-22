@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2015,SC2016 # "a && ok || bad" never fails (ok and bad return 0); '${{ }}' in single quotes is workflow text, not shell.
+# shellcheck disable=SC2015,SC2016 # "a && pass || fail" never fails (pass and fail return 0); '${{ }}' in single quotes is workflow text, not shell.
 # Offline tests of .github/workflows/team-member-list.yml. Not used by the
 # workflow.
 #
@@ -23,7 +23,8 @@
 # Exit 1 on a FAIL. A SKIP is not a pass and not a failure.
 # Works on bash 3.2 (macOS) and bash 5 (Linux). Needs jq and python3 (standard
 # library only). Uses actionlint and ruby only if they are installed; a case
-# that needs a missing tool prints SKIP.
+# that needs a missing tool prints SKIP. Without ruby, the YAML check A02 uses
+# only the test extractor (a weaker check).
 
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -65,10 +66,13 @@ REVOKE="$WORK/step-Revoke_token.sh"
 # ------------------------------------------------------------------ static
 echo "== Static checks"
 if command -v actionlint >/dev/null; then
-  if o="$(actionlint -no-color "$WF" "$TEST_WF" 2>&1)"; then
-    pass "A01 actionlint (with shellcheck) on both workflows: no finding"
+  CI_WF="$WFDIR/team-member-list-offline-test.yml"
+  lintfiles=("$WF" "$TEST_WF")
+  [ ! -f "$CI_WF" ] || lintfiles+=("$CI_WF")
+  if o="$(actionlint -no-color "${lintfiles[@]}" 2>&1)"; then
+    pass "A01 actionlint (with shellcheck) on the workflows: no finding"
   else
-    fail "A01 actionlint (with shellcheck) on both workflows" "$(printf '%s' "$o" | head -5 | tr '\n' ' ')"
+    fail "A01 actionlint (with shellcheck) on the workflows" "$(printf '%s' "$o" | head -5 | tr '\n' ' ')"
   fi
 else
   skip "A01 actionlint" "actionlint not installed"
@@ -486,6 +490,7 @@ HTTP 502|502|0|err-5xx.txt|empty.txt|$(e_team 502)
 HTTP 503|503|0|err-5xx.txt|empty.txt|$(e_team 503)
 HTTP 504|504|0|err-5xx.txt|empty.txt|$(e_team 504)
 403 with retry-after|403|0|403-retry-after.txt|forbidden.json|$E_RATE
+403 secondary rate limit text in body, no rate-limit header|403|0|plain-403.txt|rate-limit-text.json|$E_RATE
 403 X-RateLimit-Remaining: 0 mixed case CRLF|403|0|403-remaining-0-mixed-case-crlf.txt|forbidden.json|$E_RATE
 403 x-ratelimit-remaining:0 no space LF|403|0|403-remaining-0-lf-nospace.txt|forbidden.json|$E_RATE
 403 x-ratelimit-remaining: 0 lower case|403|0|403-remaining-0-lower.txt|forbidden.json|$E_RATE
@@ -611,6 +616,8 @@ if command -v ruby >/dev/null && ruby -ryaml -e 1 2>/dev/null; then
   ok=1
   for b in "$mask" "$usage"; do printf '%s' "$b" | ruby -ryaml -e 'YAML.load(STDIN.read)' 2>/dev/null || ok=0; done
   [ $ok = 1 ] && pass "M08 doc YAML examples parse with Ruby YAML" || fail "M08 doc YAML examples parse with Ruby YAML" "parse error"
+else
+  skip "M08 doc YAML examples parse with Ruby YAML" "ruby not installed"
 fi
 if command -v actionlint >/dev/null; then
   ex="$WORK/doc-example.yml"
@@ -618,6 +625,8 @@ if command -v actionlint >/dev/null; then
     sed 's#tenstorrent/.github/.github/workflows/team-member-list.yml@<full-commit-sha>#tenstorrent/.github/.github/workflows/team-member-list.yml@0123456789abcdef0123456789abcdef01234567#' >"$ex"
   o="$(actionlint -no-color "$ex" 2>&1)"
   [ -z "$o" ] && pass "M09 doc examples together as one workflow: actionlint clean" || fail "M09 doc examples actionlint" "$(printf '%s' "$o" | head -3 | tr '\n' ' ')"
+else
+  skip "M09 doc examples together as one workflow: actionlint clean" "actionlint not installed"
 fi
 
 # ------------------------------------------------------------------ locale

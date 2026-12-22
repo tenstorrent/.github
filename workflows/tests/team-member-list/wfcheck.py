@@ -9,10 +9,10 @@ Subcommands:
   output <GITHUB_OUTPUT file>      parse a file of the runner output form, print JSON
   docblock <doc.md> <marker>       print the first ```yaml block that holds <marker>
 
-The YAML parser handles the subset that GitHub workflow files of this pull
-request use: block maps, block lists, plain and quoted scalars, {} and simple
+The YAML parser handles the subset that GitHub workflow files of
+team-member-list use: block maps, block lists, plain and quoted scalars, {} and simple
 [a, b] flow forms, literal blocks (| and |-), comments. It is not a general
-YAML parser. run-tests.sh compares its result with Ruby YAML when Ruby exists.
+YAML parser. cases.sh compares its result with Ruby YAML when Ruby exists.
 """
 import json
 import re
@@ -389,7 +389,7 @@ def static(wf_path, test_path, doc_path, owners_path=None):
                     hit = own
             return hit
         new = ['.github/workflows/team-member-list.yml', '.github/workflows/team-member-list-test.yml',
-               '.github/workflows/team-member-list-tests.yml', 'workflows/team-member-list.md',
+               '.github/workflows/team-member-list-offline-test.yml', 'workflows/team-member-list.md',
                'workflows/tests/team-member-list/cases.sh']
         un = [p for p in new if not owned(p)]
         check('C01 CODEOWNERS has an owner for each new file', not un, 'no owner: ' + repr(un))

@@ -6,13 +6,14 @@ name: Test team-member-list workflow
 # secret. See the header of workflows/tests/team-member-list/cases.sh.
 #
 # A case that needs actionlint or ruby prints SKIP when the tool is missing.
+# Without ruby, the YAML check A02 uses only the test extractor (a weaker check).
 
 on:
   pull_request:
     paths:
       - ".github/workflows/team-member-list.yml"
       - ".github/workflows/team-member-list-test.yml"
-      - ".github/workflows/team-member-list-tests.yml"
+      - ".github/workflows/team-member-list-offline-test.yml"
       - ".github/CODEOWNERS"
       - "workflows/team-member-list.md"
       - "workflows/tests/team-member-list/**"
@@ -21,7 +22,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: team-member-list-tests-${{ github.ref }}
+  group: team-member-list-offline-test-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

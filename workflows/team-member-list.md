@@ -223,7 +223,7 @@ the first step that prints it.
 Offline tests of the workflow are in `workflows/tests/team-member-list/`. They
 run the real `run:` blocks against a fake `curl`. Run them from the repository
 root with `bash workflows/tests/team-member-list/cases.sh`. The workflow
-`team-member-list-tests.yml` runs them on a pull request. They make no sign-in
+`team-member-list-offline-test.yml` runs them on a pull request. They make no sign-in
 and no GitHub API request.
 
 ## Releases
