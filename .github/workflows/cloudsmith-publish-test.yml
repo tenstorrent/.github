@@ -8,10 +8,10 @@ name: Test cloudsmith-publish action
 # a fake Cycode CLI, unpack real .deb and .rpm files, and run the action itself
 # in cases that stop in the pre-checks.
 #
-# The live test (a real scan and a real upload to the private Cloudsmith
-# repository 'example') is in the scratch repository
+# The live test (a real scan and a real upload to the public Cloudsmith
+# repository 'testing') is in the scratch repository
 # tenstorrent/scratch-package-publish (.github/workflows/publish-test.yml).
-# It needs the Cloudsmith OIDC setup and the Cycode secrets there.
+# It needs the Cloudsmith OIDC setup and the Cycode client ID.
 
 on:
   pull_request:

@@ -22,5 +22,9 @@
 /actions/hf-oidc-token/                      @jbakerTT
 /.github/workflows/hf-oidc-token-test.yml    @jbakerTT
 
+# Shared action to scan packages and publish them to Cloudsmith, and its test workflow.
+/actions/cloudsmith-publish/                 @jbakerTT
+/.github/workflows/cloudsmith-publish-test.yml @jbakerTT
+
 # This file.
 /.github/CODEOWNERS                          @jbakerTT
