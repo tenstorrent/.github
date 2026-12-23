@@ -166,6 +166,11 @@ runs:
         audience: ${{ inputs.tailscale-audience }}
         tags: ${{ inputs.tailscale-tags }}
         tailscaled-args: ${{ steps.prepare.outputs.tailscaled-args }}
+        # On a cache hit, the Tailscale action installs the cached programs as
+        # root without a checksum test. With the cache off, on Linux and
+        # Windows, the action installs only a release file that passed its
+        # checksum test.
+        use-cache: 'false'
 
     - name: Wait for Vault
       id: wait
