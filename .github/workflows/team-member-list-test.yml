@@ -1,0 +1,55 @@
+name: Team member list test
+
+# Test caller of the reusable workflow team-member-list. It runs only by hand
+# (workflow_dispatch). It is kept for later use. It prints counts only.
+#
+# No step takes the output `teams` in, so the logins do not show in the log
+# of this workflow. The step "Print refused_count" takes only the number of
+# refused teams in through env:.
+#
+# The member count of a test comes from the line "Members in total" in the log
+# of the shared job. Test one team per run to get the size of that team.
+
+on:
+  workflow_dispatch:
+    inputs:
+      teams:
+        description: 'JSON array of bare lowercase team slugs, for example ["team-a","team-b"]'
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  list:
+    permissions:
+      id-token: write
+    # The test caller calls the shared workflow by local path. A caller in the
+    # same repository cannot be pinned to a release commit. Its access setup is
+    # bound to this file and to the shared workflow file on `main`.
+    uses: ./.github/workflows/team-member-list.yml
+    with:
+      teams: ${{ inputs.teams }}
+
+  report:
+    name: Check the answer
+    needs: list
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      # An empty output is an error, never "no members".
+      - name: Check that the teams output is not empty
+        if: needs.list.outputs.teams == ''
+        shell: bash
+        run: |
+          echo "::error::The teams output is empty."
+          exit 1
+      - name: Print refused_count
+        shell: bash
+        env:
+          REFUSED_COUNT: ${{ needs.list.outputs.refused_count }}
+        run: |
+          # Byte rules for the pattern, in any locale of the runner.
+          export LC_ALL=C
+          [[ "$REFUSED_COUNT" =~ ^[0-9]+$ ]] || { echo "::error::refused_count is not a number."; exit 1; }
+          echo "Refused count: $REFUSED_COUNT"
