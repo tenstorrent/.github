@@ -209,7 +209,8 @@ The test workflow in `tenstorrent/scratch-package-publish`
 (`.github/workflows/publish-test.yml`) publishes test packages (names
 `scratch-test-*`) to the public repository `testing` with the service
 account `tt-github-action`. Its OIDC provider requires `repository` and
-`repository_owner`. A run on `main` (push or manual run) has these claims:
+`repository_owner`. A manual run (`workflow_dispatch`) on `main` has these
+claims:
 
 | Claim | Value |
 | --- | --- |
