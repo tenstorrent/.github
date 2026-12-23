@@ -186,6 +186,7 @@ list. A change of the list needs a new release.
 | Release | Allowed teams |
 |---|---|
 | `org-member-check-v1.1.0` | `regression-approve` |
+| `org-member-check-v1.1.1` | `regression-approve` |
 
 ### Token
 
