@@ -26,7 +26,7 @@ Rules. They make the result safe to scan, and complete:
   - Files are made new (O_EXCL, O_NOFOLLOW), mode 0600, folders 0700.
   - A name part that the scanner reads as an ignore rule, or that it never
     scans (.gitignore, .cycodeignore, .git, .cycode), gets the suffix
-    '~package-publish'. Then the package cannot hide its own files from the
+    '~cloudsmith-publish'. Then the package cannot hide its own files from the
     scan, and the scanner still reads these files.
   - "Binary" is the rule of the Cycode CLI 3.28.3 (binary_utils.py,
     is_binary_string) on the first 1024 bytes. The CLI does not scan binary
@@ -82,7 +82,7 @@ MAX_LISTED = 200
 CHUNK = 1 << 20
 RING_BYTES = 1 << 20
 RENAME = {b".gitignore", b".cycodeignore", b".git", b".cycode"}
-SUFFIX = b"~package-publish"
+SUFFIX = b"~cloudsmith-publish"
 ARCHIVE_SUFFIXES = (
     b".tar", b".tgz", b".tbz", b".tbz2", b".txz", b".tlz", b".zip", b".jar",
     b".war", b".ear", b".whl", b".egg", b".nupkg", b".xz", b".bz2", b".zst",
@@ -115,7 +115,7 @@ def bom_codec(head):
 
 # Error handler for the UTF-8 decoder: a byte that is not part of valid
 # UTF-8 is read as Latin-1 (this cannot fail). The counter shows if it ran.
-FALLBACK = "package-publish-latin1"
+FALLBACK = "cloudsmith-publish-latin1"
 FALLBACK_HITS = [0]
 
 

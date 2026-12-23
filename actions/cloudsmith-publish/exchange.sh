@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016 # Backticks are Markdown in the job summary, not commands.
-# Step "exchange" of package-publish. Runs only after a clean scan, and not
+# Step "exchange" of cloudsmith-publish. Runs only after a clean scan, and not
 # in scan-only mode.
 #
 # Asks GitHub for the job's OIDC token (audience PP_AUDIENCE) and exchanges
@@ -78,7 +78,7 @@ identity="repository=${c_repo:-?}, repository_owner=${c_owner:-?}, ref=${c_ref:-
   || warn "the OIDC issuer of this run is '$c_iss', not '$ISSUER'. The Cloudsmith OIDC provider must use the issuer of the token."
 
 claims_summary() {
-  summary "### package-publish: $1" '' \
+  summary "### cloudsmith-publish: $1" '' \
     "Cloudsmith org \`$org\`, service account \`$service\`. The OIDC provider in Cloudsmith must have:" '' \
     '| Field | Value of this run |' '| --- | --- |' \
     "| Provider URL (iss) | \`${c_iss:-?}\` |" \

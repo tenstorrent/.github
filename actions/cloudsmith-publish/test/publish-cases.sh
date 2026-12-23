@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016,SC2015 # Single quotes hold JSON and Markdown, not expansions.
-# Test helper for .github/workflows/package-publish-test.yml. Not used by the action.
+# Test helper for .github/workflows/cloudsmith-publish-test.yml. Not used by the action.
 # Runs publish.sh with a fake curl (no Cloudsmith, no network). Checks:
 #   - each (file, distribution) pair: PUT to upload.cloudsmith.io with the
 #     SHA-256 of the scanned copy in Content-Sha256, then validate-upload;
@@ -139,7 +139,7 @@ expect_has "no token" "no Cloudsmith token"
 # ── Failures after packages were made ──────────────────────────────────────
 run_publish FAKE_CREATE=e500
 expect_rc "create error" 1
-expect_has "create error" "::error title=package-publish::Cloudsmith did not make the package tool_1.0-1_amd64.deb for ubuntu/jammy. Cloudsmith said: server error (HTTP 500). Cloudsmith had an error."
+expect_has "create error" "::error title=cloudsmith-publish::Cloudsmith did not make the package tool_1.0-1_amd64.deb for ubuntu/jammy. Cloudsmith said: server error (HTTP 500). Cloudsmith had an error."
 expect_has "create error" "not all packages were published: 0 of 3 are published"
 [ "$(creates)" = 1 ] && ok || bad "create error: $(creates) create requests, expected 1"
 [ "$published" = "[]" ] && ok || bad "create error: published is '$published'"

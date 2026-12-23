@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Step "install" of package-publish.
+# Step "install" of cloudsmith-publish.
 #
 # Installs the Cycode CLI into a new virtual environment in the work folder,
 # from cycode-requirements.txt only: every wheel is pinned by version and

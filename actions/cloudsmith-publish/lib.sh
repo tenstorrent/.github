@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034 # code, body and PLAN are read by the scripts that source this file.
-# Shared functions of the package-publish scripts. Sourced, not run.
+# Shared functions of the cloudsmith-publish scripts. Sourced, not run.
 #
 # Rules for every script of this action:
 #   - no 'set -x' (a trace can print a secret);
@@ -8,7 +8,7 @@
 #   - every curl call starts with -q, so that curl reads no .curlrc;
 #   - the action never writes GITHUB_ENV or GITHUB_PATH.
 
-TITLE='package-publish'
+TITLE='cloudsmith-publish'
 
 # Makes a text safe for one workflow command line.
 escape() {

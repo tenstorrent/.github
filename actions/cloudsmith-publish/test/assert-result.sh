@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Test helper for .github/workflows/package-publish-test.yml. Not used by the action.
+# Test helper for .github/workflows/cloudsmith-publish-test.yml. Not used by the action.
 # Fails unless the action step has the expected outcome, stopped in the
 # expected step (output failed-step), and published nothing (output
 # published is []).

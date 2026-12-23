@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015,SC2016 # ok never fails; backticks are Markdown.
-# Test helper for .github/workflows/package-publish-test.yml. Not used by the action.
+# Test helper for .github/workflows/cloudsmith-publish-test.yml. Not used by the action.
 # Static checks of action.yml, the scripts and the Cycode lock file:
 #   - no expression in a description or in a run text of action.yml (values
 #     go to scripts through step env only);
