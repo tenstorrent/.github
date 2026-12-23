@@ -1,4 +1,4 @@
-name: Package publish (scan, then Cloudsmith)
+name: Cloudsmith publish (scan, then upload)
 description: >-
   Scans Linux packages (.deb, .rpm) for secrets with the Cycode CLI, and only
   when every file passes, publishes them to Cloudsmith with the job's GitHub
@@ -228,6 +228,6 @@ runs:
         WORK_DIR: ${{ steps.prepare.outputs.work-dir }}
       run: |
         case "$WORK_DIR" in
-          "$RUNNER_TEMP"/package-publish.*) rm -rf -- "$WORK_DIR" ;;
-          *) echo "::warning title=package-publish::did not remove the unexpected work folder '$WORK_DIR'" ;;
+          "$RUNNER_TEMP"/cloudsmith-publish.*) rm -rf -- "$WORK_DIR" ;;
+          *) echo "::warning title=cloudsmith-publish::did not remove the unexpected work folder '$WORK_DIR'" ;;
         esac

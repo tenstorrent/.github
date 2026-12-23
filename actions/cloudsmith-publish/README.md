@@ -1,8 +1,17 @@
-# package-publish
+# cloudsmith-publish
 
-Pin the action to its release tag. The current release is
-`package-publish-v1.0.0`. The section [Releases](#releases) tells why this is
-safe. Never pin a branch name such as `@main`. See also
+**Renamed.** This action was named `package-publish` until release 1.0.0. The
+release `package-publish-v1.0.0` stays valid at the old path:
+`tenstorrent/.github/actions/package-publish@package-publish-v1.0.0`. New
+callers use `tenstorrent/.github/actions/cloudsmith-publish`.
+
+The first release under the new name is pending. Until then, the only release
+is `package-publish-v1.0.0`, under the old path. In the samples below, replace
+`<version>` with the version of a `cloudsmith-publish-v*` release from the
+[Releases page](https://github.com/tenstorrent/.github/releases).
+
+Pin the action to a release tag. The section [Releases](#releases) tells why
+this is safe. Never pin a branch name such as `@main`. See also
 [What is proven](#what-is-proven-and-what-is-not).
 
 Scans Linux packages (`.deb`, `.rpm`) for secrets with the Cycode CLI. Only
@@ -56,7 +65,7 @@ jobs:
       - run: make packages # writes build/*.deb and build/*.rpm
 
       - id: publish
-        uses: tenstorrent/.github/actions/package-publish@package-publish-v1.0.0
+        uses: tenstorrent/.github/actions/cloudsmith-publish@cloudsmith-publish-v<version>
         with:
           files: |
             build/*.deb
@@ -83,7 +92,7 @@ makes two packages and each `.rpm` file makes one.
 Scan only (for example on pull requests, with no publish):
 
 ```yaml
-      - uses: tenstorrent/.github/actions/package-publish@package-publish-v1.0.0
+      - uses: tenstorrent/.github/actions/cloudsmith-publish@cloudsmith-publish-v<version>
         with:
           files: build/*.deb
           scan-only: "true"
@@ -102,7 +111,7 @@ at Cycode. The job needs `id-token: write`, also with `scan-only`. See
       contents: read
       id-token: write # Cycode sign-in (and Cloudsmith, when it publishes)
     steps:
-      - uses: tenstorrent/.github/actions/package-publish@package-publish-v1.0.0
+      - uses: tenstorrent/.github/actions/cloudsmith-publish@cloudsmith-publish-v<version>
         with:
           files: build/*.deb
           scan-only: "true"
@@ -334,7 +343,7 @@ Limits. Read these before you trust a clean result:
 - Symbolic links, hard links, devices and FIFOs are not unpacked. The data
   of a hard link is in its first copy, so it is scanned.
 - Files named `.gitignore` or `.cycodeignore`, and folders named `.git` or
-  `.cycode`, get the suffix `~package-publish`. Then a package cannot hide
+  `.cycode`, get the suffix `~cloudsmith-publish`. Then a package cannot hide
   its own files from the scan, and the content of these files is scanned.
 - **OIDC sign-in and long scans.** In OIDC mode, the CLI exchanges the
   GitHub token for a Cycode access token at the start. If a scan lasts
@@ -407,7 +416,8 @@ processed before. Split a very large publish into more jobs.
 
 Proven live, in three runs of `tenstorrent/scratch-package-publish`
 (GitHub-hosted `ubuntu-24.04`, 2026-12-15). Each run had the same 6 jobs,
-and all jobs passed:
+and all jobs passed. The runs are from before the rename, so they used the
+name `package-publish`:
 
 | Run | Action ref | Cycode service account |
 |---|---|---|
@@ -437,7 +447,7 @@ client ID and the job's OIDC token (iss=..., aud=cycode, ...)`). They prove:
 - `scan-only` with OIDC sign-in publishes nothing.
 - No token and no key text is in the job logs.
 
-Proven offline (in `.github/workflows/package-publish-test.yml` and on
+Proven offline (in `.github/workflows/cloudsmith-publish-test.yml` and on
 Ubuntu 22.04 and 24.04 containers):
 
 - Input checks, glob rules, the plan, and the copies with their SHA-256.
@@ -483,14 +493,14 @@ test packages in `testing` after a run.
 ## Releases
 
 Each release has a tag with the action name as prefix:
-`package-publish-vX.Y.Z`. The repository holds several actions, so the
+`cloudsmith-publish-vX.Y.Z`. The repository holds several actions, so the
 prefix is needed. There is no moving major tag such as `v1`.
 
 Pin the release tag. Do not pin a branch name such as `@main`: a branch
 moves.
 
 ```yaml
-uses: tenstorrent/.github/actions/package-publish@package-publish-v1.0.0
+uses: tenstorrent/.github/actions/cloudsmith-publish@cloudsmith-publish-v<version>
 ```
 
 Pinning the tag is safe because releases of this repository are immutable. A
@@ -500,7 +510,11 @@ Use the tag of the action that you call. A tag of another action in this
 repository (for example `vault-secrets-vX.Y.Z`) is not a release of this
 action.
 
-Current release: [`package-publish-v1.0.0`](https://github.com/tenstorrent/.github/releases/tag/package-publish-v1.0.0). New releases are listed on the [Releases page](https://github.com/tenstorrent/.github/releases).
+There is no `cloudsmith-publish` release yet. The one release so far is
+[`package-publish-v1.0.0`](https://github.com/tenstorrent/.github/releases/tag/package-publish-v1.0.0),
+made under the old name. Use it only with the old path
+`tenstorrent/.github/actions/package-publish`. New releases are listed on the
+[Releases page](https://github.com/tenstorrent/.github/releases).
 To see the commit of a release, run
 `gh api repos/tenstorrent/.github/commits/package-publish-v1.0.0 --jq .sha`.
 This gives the commit also when the tag is an annotated tag.
@@ -516,10 +530,10 @@ This gives the commit also when the tag is an annotated tag.
   (`CYCODE_VERSION`), make the file again with the command in its header,
   and run the offline tests and a `scan-only` run. Read the release notes
   for changes to the JSON output and exit codes.
-- **Tests:** `bash actions/package-publish/test/<name>-cases.sh` for
+- **Tests:** `bash actions/cloudsmith-publish/test/<name>-cases.sh` for
   `static`, `prepare`, `unpack`, `scan`, `exchange` and `publish`. They need
   Linux with bash 4 or newer, `python3`, `jq`, `dpkg-deb`, `rpmbuild` (Ubuntu
   package `rpm`) and `ruby` (static checks).
-- **Releases:** tags `package-publish-vX.Y.Z`, see [Releases](#releases).
-  Update this README (current release, the table of releases) after the
+- **Releases:** tags `cloudsmith-publish-vX.Y.Z`, see [Releases](#releases).
+  Update this README (the pending notes, the samples, the table of releases) after the
   release is published.

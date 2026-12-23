@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016 # Backticks are Markdown in the job summary, not commands.
-# Step "publish" of package-publish. Runs only after a clean scan and a
+# Step "publish" of cloudsmith-publish. Runs only after a clean scan and a
 # Cloudsmith token from the exchange step.
 #
 # Uses the Cloudsmith API with curl (no Cloudsmith CLI). For each pair
@@ -223,7 +223,7 @@ while [ "${#pending[@]}" -gt 0 ]; do
 done
 
 published="$(jq -s '[.[] | select(.synced == true)] | length' "$state")"
-summary '### package-publish: published' '' \
+summary '### cloudsmith-publish: published' '' \
   "Cloudsmith repository \`$org/$repo\`. republish: \`$republish\`." '' \
   '| File | Distribution | Package | State |' '| --- | --- | --- | --- |'
 jq -r '"| `\(.name)` | `\(.distribution)` | [\(.slug_perm)](\(.url)) | \(if .synced then "published" else "not processed" end) |"' "$state" \

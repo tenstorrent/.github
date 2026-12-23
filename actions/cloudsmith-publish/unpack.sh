@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016 # Backticks are Markdown in the job summary, not commands.
-# Step "unpack" of package-publish. No network request.
+# Step "unpack" of cloudsmith-publish. No network request.
 #
 # Unpacks each package copy of the plan into <work>/scan/<id>-<name>/ for the
 # secret scan. The Cycode CLI does not open archives, so the scan must see the
@@ -50,7 +50,7 @@ unpack_stream() {
   fi
 }
 
-summary '### package-publish: unpack for the scan' '' \
+summary '### cloudsmith-publish: unpack for the scan' '' \
   '| File | Part | Files written | Bytes | Binary, not scanned | Text made UTF-8 | Large text files in pieces | Binary pieces or .gz output, not scanned | Large binary, not scanned | Archives, not scanned | Links, not scanned | Renamed ignore names |' \
   '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'
 

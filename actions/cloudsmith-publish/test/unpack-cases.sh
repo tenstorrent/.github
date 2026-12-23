@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015,SC2016 # ok never fails; backticks are Markdown.
-# Test helper for .github/workflows/package-publish-test.yml. Not used by the action.
+# Test helper for .github/workflows/cloudsmith-publish-test.yml. Not used by the action.
 # Checks of unpack.py with crafted tar and cpio streams:
 #   - regular files and folders are written (mode 0600 / 0700); links,
 #     FIFOs and devices are not; a link cannot make a later file go outside;
@@ -231,9 +231,9 @@ expect_rc "tar good" 0
 [ ! -e "$d/etc/link" ] && [ ! -L "$d/etc/link" ] && ok || bad "tar good: the symbolic link was written"
 [ ! -e "$d/etc/hard" ] && ok || bad "tar good: the hard link was written"
 [ ! -e "$d/var/fifo" ] && ok || bad "tar good: the FIFO was written"
-[ -f "$d/src/.gitignore~package-publish" ] && [ ! -e "$d/src/.gitignore" ] && ok || bad "tar good: .gitignore was not renamed"
-[ -f "$d/src/.cycodeignore~package-publish" ] && ok || bad "tar good: .cycodeignore was not renamed"
-[ -f "$d/repo/.git~package-publish/config" ] && ok || bad "tar good: .git was not renamed"
+[ -f "$d/src/.gitignore~cloudsmith-publish" ] && [ ! -e "$d/src/.gitignore" ] && ok || bad "tar good: .gitignore was not renamed"
+[ -f "$d/src/.cycodeignore~cloudsmith-publish" ] && ok || bad "tar good: .cycodeignore was not renamed"
+[ -f "$d/repo/.git~cloudsmith-publish/config" ] && ok || bad "tar good: .git was not renamed"
 [ -f "$d/abs/file.txt" ] && ok || bad "tar good: the absolute name was not written inside"
 [ -z "$(find "$d" -name 'big.bin*')" ] && ok || bad "tar good: the binary file over 5 MB was written"
 [ -f "$d/escape/written.txt" ] && [ -z "$(ls -A "$outside")" ] && ok || bad "tar good: a file went through a link to outside"
@@ -384,7 +384,7 @@ unpack cpio "$work/good.cpio" "$d"
 expect_rc "cpio good" 0
 [ "$(cat "$d/usr/lib/x.conf" 2>/dev/null)" = "key=value" ] && ok || bad "cpio good: x.conf missing"
 [ ! -e "$d/usr/lib/link" ] && ok || bad "cpio good: the link was written"
-[ -f "$d/usr/lib/.cycode~package-publish" ] && ok || bad "cpio good: .cycode was not renamed"
+[ -f "$d/usr/lib/.cycode~cloudsmith-publish" ] && ok || bad "cpio good: .cycode was not renamed"
 unpack cpio "$work/dotdot.cpio" "$work/c2"
 expect_rc "cpio with .." 3
 unpack cpio "$work/cut.cpio" "$work/c3"
@@ -464,7 +464,7 @@ deb_dir="$(echo "$wdir"/scan/*-demo_1.0-1_all.deb)"
 rpm_dir="$(echo "$wdir"/scan/*-demo-1.0-1.noarch.rpm)"
 grep -q postinst-marker-deb "$deb_dir/control/postinst" 2>/dev/null && ok || bad "real deb: control/postinst missing"
 grep -q data-marker-deb "$deb_dir/data/usr/share/demo/readme.txt" 2>/dev/null && ok || bad "real deb: data file missing"
-[ -f "$deb_dir/data/usr/share/demo/.gitignore~package-publish" ] && ok || bad "real deb: .gitignore not renamed"
+[ -f "$deb_dir/data/usr/share/demo/.gitignore~cloudsmith-publish" ] && ok || bad "real deb: .gitignore not renamed"
 [ ! -e "$deb_dir/data/etc/demo/link" ] && [ ! -L "$deb_dir/data/etc/demo/link" ] && ok || bad "real deb: the link was written"
 grep -q data-marker-rpm "$rpm_dir/payload/usr/share/demo/readme.txt" 2>/dev/null && ok || bad "real rpm: payload file missing"
 grep -q postinst-marker-rpm "$rpm_dir/header/rpm-header.txt" 2>/dev/null && ok || bad "real rpm: install script missing in rpm-header.txt"

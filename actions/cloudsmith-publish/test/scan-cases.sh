@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016,SC2015 # Single quotes hold JSON and Markdown, not expansions.
-# Test helper for .github/workflows/package-publish-test.yml. Not used by the action.
+# Test helper for .github/workflows/cloudsmith-publish-test.yml. Not used by the action.
 # Runs scan.sh with a fake Cycode CLI (no network, no real credentials).
 # Checks:
 #   - only a proven clean scan passes: exit 0, a result with an empty
@@ -136,7 +136,7 @@ expect_rc "text before the JSON" 0
 run_scan found
 expect_rc found 1
 expect_has found "found 1 secret(s) in the packages. Nothing is published."
-expect_has found "::error title=package-publish secret::tool_1.0_amd64.deb: data/etc/tool.conf line 3: secret"
+expect_has found "::error title=cloudsmith-publish secret::tool_1.0_amd64.deb: data/etc/tool.conf line 3: secret"
 expect_not found "$leak"
 expect_outputs found found 1
 summary_text="$(cat "$work/summary")"

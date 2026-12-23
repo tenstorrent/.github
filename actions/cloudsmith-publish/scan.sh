@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016 # Backticks are Markdown in the job summary, not commands.
-# Step "scan" of package-publish. Fail closed.
+# Step "scan" of cloudsmith-publish. Fail closed.
 #
 # Runs one Cycode secret scan on <work>/scan (all unpacked packages) with the
 # pinned CLI from the install step. The step succeeds only when scan-result.py
@@ -198,7 +198,7 @@ esac
 
 # ── 3. Report ──────────────────────────────────────────────────────────────
 jq -r '.report_urls[]' "$result" | while IFS= read -r u; do echo "Cycode report: $u"; done
-summary '### package-publish: secret scan' ''
+summary '### cloudsmith-publish: secret scan' ''
 case "$status" in
   clean)
     echo "The scan found no secret. Scan ID(s): $(jq -r '.scan_ids | join(", ")' "$result")."
@@ -210,7 +210,7 @@ case "$status" in
       '| Package | File in the package | Line | Type |' '| --- | --- | --- | --- |'
     jq -r '.findings[] | "| `\(.package)` | `\(.file)` | \(.line // "?") | \(.type) |"' "$result" \
       | while IFS= read -r row; do summary "$row"; done
-    jq -r '.findings[] | "::error title=package-publish secret::\(.package): \(.file) line \(.line // "?"): \(.type)"' "$result"
+    jq -r '.findings[] | "::error title=cloudsmith-publish secret::\(.package): \(.file) line \(.line // "?"): \(.type)"' "$result"
     fail "the Cycode secret scan found $n secret(s) in the packages. Nothing is published. Remove the secrets from the packages (and rotate them), or ask the Cycode admins to mark a false positive."
     ;;
   *)

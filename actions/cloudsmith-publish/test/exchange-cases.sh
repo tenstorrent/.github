@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016,SC2015 # Single quotes hold JSON and Markdown, not expansions.
-# Test helper for .github/workflows/package-publish-test.yml. Not used by the action.
+# Test helper for .github/workflows/cloudsmith-publish-test.yml. Not used by the action.
 # Runs exchange.sh with a fake curl (no GitHub, no Cloudsmith, no network).
 # Checks:
 #   - the OIDC request asks for the audience of the input (URL-encoded);
@@ -30,7 +30,7 @@ run_exchange() {
   reset_fake
   rc=0
   env -i PATH="$work/bin:$PATH" HOME="$work" \
-    PP_ORG=tenstorrent PP_SERVICE=gha-package-publish-test PP_AUDIENCE=https://github.com/tenstorrent \
+    PP_ORG=tenstorrent PP_SERVICE=gha-cloudsmith-publish-test PP_AUDIENCE=https://github.com/tenstorrent \
     ACTIONS_ID_TOKEN_REQUEST_URL='https://token.invalid/oidc?api-version=2.0' \
     ACTIONS_ID_TOKEN_REQUEST_TOKEN="$request_token" \
     GITHUB_OUTPUT="$all" GITHUB_STEP_SUMMARY="$work/summary" \
@@ -67,7 +67,7 @@ argv="$(cat "$work/argv")"
 [ "$(grep -c 'api.cloudsmith.io/openid' "$work/argv")" = 1 ] && ok || bad "ok: more than one exchange request"
 ! grep -q -- ' -D ' "$work/argv" && ok || bad "ok: a curl call writes a header file (-D)"
 body="$(head -n 1 "$work/body")"
-[ "$(printf '%s' "$body" | jq -c --arg j "$jwt" '. == {oidc_token: $j, service_slug: "gha-package-publish-test"}')" = true ] && ok || bad "ok: the exchange body is wrong"
+[ "$(printf '%s' "$body" | jq -c --arg j "$jwt" '. == {oidc_token: $j, service_slug: "gha-cloudsmith-publish-test"}')" = true ] && ok || bad "ok: the exchange body is wrong"
 [[ "$(cat "$work/headers")" == *"Authorization: bearer $request_token"* ]] && ok || bad "ok: the request token is not in a header file"
 expect_has ok "repository=tenstorrent/scratch-package-publish, repository_owner=tenstorrent, ref=refs/heads/main, job_workflow_ref=tenstorrent/scratch-package-publish/.github/workflows/publish-test.yml@refs/heads/main, aud=https://github.com/tenstorrent"
 
@@ -89,7 +89,7 @@ expect_has "OIDC no connection" "could not get the OIDC token from GitHub (curl 
 run_exchange FAKE_EXCHANGE=denied
 expect_rc "exchange refused" 1
 no_leak "exchange refused"
-expect_has "exchange refused" "Cloudsmith did not accept this run for service account 'gha-package-publish-test' in org 'tenstorrent'"
+expect_has "exchange refused" "Cloudsmith did not accept this run for service account 'gha-cloudsmith-publish-test' in org 'tenstorrent'"
 expect_has "exchange refused" "Cloudsmith said: Invalid error OIDC tokensecond line (HTTP 401)."
 expect_not "exchange refused" $'\ntoken='
 summary_text="$(cat "$work/summary")"

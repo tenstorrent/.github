@@ -1,6 +1,6 @@
-name: Test package-publish action
+name: Test cloudsmith-publish action
 
-# Tests actions/package-publish from this checkout (uses: ./actions/package-publish),
+# Tests actions/cloudsmith-publish from this checkout (uses: ./actions/cloudsmith-publish),
 # so a pull request tests its own code.
 #
 # All jobs here are offline: no Cycode sign-in, no OIDC token, no Cloudsmith
@@ -16,15 +16,15 @@ name: Test package-publish action
 on:
   pull_request:
     paths:
-      - "actions/package-publish/**"
-      - "!actions/package-publish/**/*.md"
-      - ".github/workflows/package-publish-test.yml"
+      - "actions/cloudsmith-publish/**"
+      - "!actions/cloudsmith-publish/**/*.md"
+      - ".github/workflows/cloudsmith-publish-test.yml"
   workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: package-publish-test-${{ github.ref }}
+  group: cloudsmith-publish-test-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -53,14 +53,14 @@ jobs:
           python3 --version
           rpm --version
           dpkg-deb --version | head -n 1
-      - run: bash actions/package-publish/test/static-cases.sh
-      - run: bash actions/package-publish/test/prepare-cases.sh
-      - run: bash actions/package-publish/test/unpack-cases.sh
-      - run: bash actions/package-publish/test/scan-cases.sh
-      - run: bash actions/package-publish/test/exchange-cases.sh
-      - run: bash actions/package-publish/test/publish-cases.sh
+      - run: bash actions/cloudsmith-publish/test/static-cases.sh
+      - run: bash actions/cloudsmith-publish/test/prepare-cases.sh
+      - run: bash actions/cloudsmith-publish/test/unpack-cases.sh
+      - run: bash actions/cloudsmith-publish/test/scan-cases.sh
+      - run: bash actions/cloudsmith-publish/test/exchange-cases.sh
+      - run: bash actions/cloudsmith-publish/test/publish-cases.sh
       - name: shellcheck
-        run: shellcheck -x -P SCRIPTDIR actions/package-publish/*.sh actions/package-publish/test/*.sh
+        run: shellcheck -x -P SCRIPTDIR actions/cloudsmith-publish/*.sh actions/cloudsmith-publish/test/*.sh
 
   # Runs the action itself. Each case stops in the prepare step, before any
   # network request. Checks the wiring of action.yml: outcome, output
@@ -100,12 +100,12 @@ jobs:
           printf '!<arch>\ndebian-binary   0           0     0     100644  4         `\n2.0\n' > dist/demo_1.0-1_all.deb
       - id: pp
         continue-on-error: true
-        uses: ./actions/package-publish
+        uses: ./actions/cloudsmith-publish
         with:
           files: dist/*.deb
           repository: example
           deb-distributions: ${{ matrix.deb-distributions }}
-          service-account: gha-package-publish-test
+          service-account: gha-cloudsmith-publish-test
           cycode-client-id: ${{ matrix.client-id }}
           cycode-client-secret: ${{ matrix.client-secret }}
       - name: Assert the result
@@ -115,7 +115,7 @@ jobs:
           FAILED_STEP: ${{ steps.pp.outputs.failed-step }}
           EXPECT_STEP: prepare
           PUBLISHED: ${{ steps.pp.outputs.published }}
-        run: bash actions/package-publish/test/assert-result.sh
+        run: bash actions/cloudsmith-publish/test/assert-result.sh
 
   # The action refuses runners that are not Linux, in the prepare step.
   refuses-windows:
@@ -128,7 +128,7 @@ jobs:
           persist-credentials: false
       - id: pp
         continue-on-error: true
-        uses: ./actions/package-publish
+        uses: ./actions/cloudsmith-publish
         with:
           files: dist/*.deb
           scan-only: "true"
@@ -142,4 +142,4 @@ jobs:
           FAILED_STEP: ${{ steps.pp.outputs.failed-step }}
           EXPECT_STEP: prepare
           PUBLISHED: ${{ steps.pp.outputs.published }}
-        run: bash actions/package-publish/test/assert-result.sh
+        run: bash actions/cloudsmith-publish/test/assert-result.sh

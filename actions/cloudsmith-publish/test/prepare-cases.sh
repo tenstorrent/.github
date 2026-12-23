@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015,SC2016 # ok never fails; backticks are Markdown.
-# Test helper for .github/workflows/package-publish-test.yml. Not used by the action.
+# Test helper for .github/workflows/cloudsmith-publish-test.yml. Not used by the action.
 # Runs prepare.sh directly, without GitHub. Checks:
 #   - the runner (Linux only), the event (pull_request_target and
 #     workflow_run refused) and
@@ -56,7 +56,7 @@ run_prepare() {
     ACTIONS_ID_TOKEN_REQUEST_URL='https://token.invalid/oidc?api-version=2.0' \
     EVENT_NAME=push \
     IN_FILES=$'out/deb/*.deb\nout/rpm/*.rpm' \
-    IN_REPOSITORY=example IN_SERVICE_ACCOUNT=gha-package-publish-test \
+    IN_REPOSITORY=example IN_SERVICE_ACCOUNT=gha-cloudsmith-publish-test \
     IN_DEB_DISTRIBUTIONS=$'ubuntu/jammy\nubuntu/noble' IN_RPM_DISTRIBUTIONS=el/10 \
     IN_CLOUDSMITH_ORG=tenstorrent IN_OIDC_AUDIENCE=https://github.com/tenstorrent \
     IN_REPUBLISH=false IN_SCAN_ONLY=false IN_SYNC_TIMEOUT=600 \

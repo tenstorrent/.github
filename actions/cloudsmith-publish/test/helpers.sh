@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034,SC2154 # The test scripts read these globals and set rc.
-# Shared parts of the package-publish test scripts. Sourced, not run. Not
+# Shared parts of the cloudsmith-publish test scripts. Sourced, not run. Not
 # used by the action. No network, no real token: dummy values only.
 #
 # Gives: $here (the test folder), $action (the action folder), $work (a temp

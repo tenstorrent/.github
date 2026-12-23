@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016 # Backticks are Markdown in the job summary, not commands.
-# Step "prepare" of package-publish. No network request.
+# Step "prepare" of cloudsmith-publish. No network request.
 #
 # Checks the runner, the event and every input. Finds the package files,
 # checks their form, and copies each one into a private work folder. The scan
@@ -22,7 +22,7 @@ set +x
 # First, before anything that needs a Linux runner (also before lib.sh).
 os="${RUNNER_OS:-$(uname -s)}"
 if [ "$os" != Linux ]; then
-  printf '::error title=package-publish::%s\n' "package-publish runs only on Linux runners (this runner: $os). Use runs-on: ubuntu-22.04, ubuntu-24.04 or a Linux self-hosted runner."
+  printf '::error title=cloudsmith-publish::%s\n' "cloudsmith-publish runs only on Linux runners (this runner: $os). Use runs-on: ubuntu-22.04, ubuntu-24.04 or a Linux self-hosted runner."
   exit 1
 fi
 # shellcheck source=lib.sh
@@ -38,9 +38,9 @@ NAME_RE='^[A-Za-z0-9][A-Za-z0-9._+~-]{0,199}\.(deb|rpm)$'
 # ── 1. Event ───────────────────────────────────────────────────────────────
 case "${EVENT_NAME:-}" in
   pull_request_target)
-    fail "package-publish refuses the event pull_request_target: that event runs with secrets and can run code from a pull request. Publish from push (branch or tag), release or workflow_dispatch runs." ;;
+    fail "cloudsmith-publish refuses the event pull_request_target: that event runs with secrets and can run code from a pull request. Publish from push (branch or tag), release or workflow_dispatch runs." ;;
   workflow_run)
-    fail "package-publish refuses the event workflow_run: that event runs with secrets after another workflow, often one that a pull request (also from a fork) started, and its packages can come from that run. Publish from push (branch or tag), release or workflow_dispatch runs." ;;
+    fail "cloudsmith-publish refuses the event workflow_run: that event runs with secrets after another workflow, often one that a pull request (also from a fork) started, and its packages can come from that run. Publish from push (branch or tag), release or workflow_dispatch runs." ;;
 esac
 if [ -z "${RUNNER_TEMP:-}" ] || [ ! -d "$RUNNER_TEMP" ]; then
   fail "RUNNER_TEMP is not set or is not a folder. Run the action in a GitHub Actions job."
@@ -160,7 +160,7 @@ shopt -u nullglob globstar
 [ "$pattern_count" -gt 0 ] || fail "files is empty. Give the paths or glob patterns of the .deb and .rpm files, one per line."
 [ "${#files[@]}" -gt 0 ] || fail "files: the patterns match only folders, no package file."
 
-work="$(mktemp -d "$RUNNER_TEMP/package-publish.XXXXXXXX")"
+work="$(mktemp -d "$RUNNER_TEMP/cloudsmith-publish.XXXXXXXX")"
 chmod 700 "$work"
 mkdir -m 700 "$work/files"
 # Output at once: the cleanup step removes the folder also when a later check fails.
@@ -292,7 +292,7 @@ if [ "$scan_only" = true ]; then
 else
   echo "Checked $count package file(s). After the scan, the action makes $uploads upload(s) to $org/$repository."
 fi
-summary '### package-publish: files' '' \
+summary '### cloudsmith-publish: files' '' \
   '| File | Format | Size (bytes) | SHA-256 | Distributions |' '| --- | --- | --- | --- | --- |'
 jq -r --argjson scan_only "$scan_only" --argjson deb "$deb_json" --argjson rpm "$rpm_json" '
   .files[] | "| `\(.name)` | \(.format) | \(.size) | `\(.sha256)` | \(
