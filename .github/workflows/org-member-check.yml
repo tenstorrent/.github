@@ -201,7 +201,7 @@ jobs:
       - name: Get token
         id: vault
         if: steps.guard.outputs.valid == 'true'
-        uses: tenstorrent/.github/actions/vault-secrets@8f2f581a6813d822db3441fe22292b38fc5362bd # vault-secrets-v1.2.0
+        uses: tenstorrent/.github/actions/vault-secrets@e7bbbb4b59379794afbb2060869c0529bb6a5b63 # vault-secrets-v1.2.1
         with:
           role: ${{ inputs.role }}
           github-token: org-member-check

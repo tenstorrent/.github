@@ -21,7 +21,7 @@
 #   - static: one job; only known keys at the top, in the job and in each
 #     step (so for example continue-on-error fails the test); job permissions
 #     exactly id-token: write; the step order and if: conditions; no '${{' and no
-#     curl -L in a run: block; the shared action pinned by a 40-hex SHA;
+#     curl -L in a run: block; the shared action pinned by the expected SHA;
 #     role from inputs.role and the fixed token name org-member-check; the
 #     ALLOWED_TEAMS line and its marker comment;
 #   - team not given: for each case, the result, the outputs, the sign-in,
@@ -46,6 +46,9 @@ v100_commit=430ce7b349249ebf0cce8616ddac810264e21c3d
 # The exact ALLOWED_TEAMS of this release. Written here on purpose, never read
 # from the workflow: a change of the allowed teams must also change this line.
 expected_teams='regression-approve'
+# The exact shared action pin of this release (vault-secrets-v1.2.1). Written
+# here on purpose: a change of the pin must also change this line.
+expected_vault_uses=tenstorrent/.github/actions/vault-secrets@e7bbbb4b59379794afbb2060869c0529bb6a5b63
 api=https://github-api.invalid
 dummy_token=dummy-token-not-real-0000
 work="$(mktemp -d)"
@@ -157,7 +160,7 @@ for f in "$W"/step.*.run; do
   else ok; fi
 done
 if [[ "$(cat "$W/step.vault.uses")" =~ ^tenstorrent/\.github/actions/vault-secrets@[0-9a-f]{40}$ ]]; then ok; else bad "shared action not pinned by SHA"; fi
-[ "$(cat "$W/step.vault.uses")" = "$(cat "$work/v100/step.vault.uses")" ] && ok || bad "shared action pin changed from v1.0.0"
+[ "$(cat "$W/step.vault.uses")" = "$expected_vault_uses" ] && ok || bad "shared action pin is not the expected one"
 [ "$(tsv_get "$W/step.vault.with" role)" = '${{ inputs.role }}' ] && ok || bad "vault role is not inputs.role"
 [ "$(tsv_get "$W/step.vault.with" github-token)" = org-member-check ] && ok || bad "token name is not the fixed org-member-check"
 [ "$(wc -l <"$W/step.vault.with" | tr -d ' ')" = 2 ] && ok || bad "vault with: has other keys"
